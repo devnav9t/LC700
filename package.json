@@ -1,0 +1,10 @@
+{
+  "name": "lc700-tracker",
+  "version": "1.0.0",
+  "description": "CSV-backed LeetCode problem tracker with filtering, sorting and analytics",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT"
+}

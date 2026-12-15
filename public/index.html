@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LC700 Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">LC700 <span>Tracker</span></div>
+  <nav class="tabs">
+    <button class="tab active" data-view="problems">Problems</button>
+    <button class="tab" data-view="analytics">Analytics</button>
+  </nav>
+  <button id="lc700Btn" class="lc700" title="Top 200 Easy + 350 Medium + 150 Hard (by company count, paid problems excluded)">
+    <span class="lc-text">LC700</span><span class="lc-sub" id="lc700Sub"></span>
+  </button>
+  <div class="overall" id="overall"></div>
+  <div class="topbar-actions">
+    <label class="inline" title="After opening a problem link, ask on return whether it was paywalled">
+      <input type="checkbox" id="promptAfterOpen"> Ask about paywall
+    </label>
+    <button id="reloadBtn" class="btn" title="Re-read the CSV from disk">Reload CSV</button>
+  </div>
+</header>
+
+<div id="backdrop" class="backdrop"></div>
+<main id="view-problems" class="layout">
+  <aside id="filters" class="filters">
+    <div class="filters-head">
+      <h2>Filters</h2>
+      <div class="btns"><button id="resetFilters" class="btn small">Reset all</button><button id="closeFilters" class="btn small" title="Close (Esc)">✕</button></div>
+    </div>
+
+    <section>
+      <label class="lbl">Search</label>
+      <input type="search" id="f-q" placeholder="words (all must match)">
+      <div class="checks">
+        <label><input type="checkbox" id="f-inTitle"> Title</label>
+        <label><input type="checkbox" id="f-inNotes"> Notes</label>
+        <label><input type="checkbox" id="f-inTopics"> Topics</label>
+        <label><input type="checkbox" id="f-inCompanies"> Companies</label>
+      </div>
+    </section>
+
+    <section>
+      <label class="lbl">Difficulty</label>
+      <div class="seg" id="f-diff">
+        <button data-d="EASY" class="easy">Easy</button>
+        <button data-d="MEDIUM" class="medium">Medium</button>
+        <button data-d="HARD" class="hard">Hard</button>
+      </div>
+    </section>
+
+    <section class="grid2">
+      <div><label class="lbl">Done</label>
+        <select id="f-done"><option value="any">Any</option><option value="yes">Done</option><option value="no">Not done</option></select></div>
+      <div><label class="lbl">Revisit</label>
+        <select id="f-revisit"><option value="any">Any</option><option value="yes">Flagged</option><option value="no">Not flagged</option></select></div>
+      <div><label class="lbl">Notes</label>
+        <select id="f-notes"><option value="any">Any</option><option value="yes">Has notes</option><option value="no">No notes</option></select></div>
+      <div><label class="lbl">Paywall</label>
+        <select id="f-paid">
+          <option value="any">Any (free list)</option>
+          <option value="free">Verified free</option>
+          <option value="unchecked">Unchecked</option>
+        </select></div>
+    </section>
+
+    <section>
+      <label class="lbl">Completed between</label>
+      <div class="range"><input type="date" id="f-from"><span>–</span><input type="date" id="f-to"></div>
+      <div class="quick" id="quickDates">
+        <button data-days="0">Today</button><button data-days="7">7d</button><button data-days="30">30d</button><button data-days="90">90d</button>
+      </div>
+    </section>
+
+    <section>
+      <label class="lbl">Acceptance rate (%, as in CSV × 100)</label>
+      <div class="range"><input type="number" step="0.01" id="f-accMin" placeholder="min"><span>–</span><input type="number" step="0.01" id="f-accMax" placeholder="max"></div>
+    </section>
+    <section>
+      <label class="lbl">Number of companies</label>
+      <div class="range"><input type="number" id="f-ccMin" placeholder="min"><span>–</span><input type="number" id="f-ccMax" placeholder="max"></div>
+    </section>
+    <section>
+      <label class="lbl">Number of topics</label>
+      <div class="range"><input type="number" id="f-tcMin" placeholder="min"><span>–</span><input type="number" id="f-tcMax" placeholder="max"></div>
+    </section>
+
+    <section>
+      <div class="lbl-row">
+        <label class="lbl">Topics <small id="topicSel"></small></label>
+        <select id="f-topicMode" title="Match mode"><option value="any">match any</option><option value="all">match all</option></select>
+      </div>
+      <input type="search" id="topicSearch" placeholder="search topics">
+      <div class="hint">Click: include → exclude → clear</div>
+      <div class="pick" id="topicList"></div>
+    </section>
+
+    <section>
+      <div class="lbl-row">
+        <label class="lbl">Companies <small id="companySel"></small></label>
+        <select id="f-companyMode" title="Match mode"><option value="any">match any</option><option value="all">match all</option></select>
+      </div>
+      <input type="search" id="companySearch" placeholder="search companies">
+      <div class="hint">Click: include → exclude → clear</div>
+      <div class="pick" id="companyList"></div>
+    </section>
+  </aside>
+
+  <section class="results">
+    <div class="listtabs" id="listTabs">
+      <button data-list="free">Free list <span id="cntFree"></span></button>
+      <button data-list="paid">Paid list <span id="cntPaid"></span></button>
+    </div>
+    <div class="toolbar">
+      <button id="toggleFilters" class="btn primary" aria-controls="filters" aria-expanded="false">☰ Filters</button>
+      <div class="sortbar">
+        <span class="lbl">Sort</span>
+        <span id="sortChips"></span>
+        <select id="addSort"></select>
+        <button id="clearSort" class="btn small">Clear</button>
+      </div>
+      <div class="toolbar-right">
+        <button id="randomBtn" class="btn small" title="Open a random unsolved problem from the current results">Random unsolved</button>
+        <select id="pageSize"><option>25</option><option>50</option><option>100</option><option>200</option></select>
+      </div>
+    </div>
+    <div class="count" id="count"></div>
+    <div class="tablewrap">
+      <table id="table">
+        <thead>
+          <tr>
+            <th class="c-done" data-sort="done" title="Done">✓</th>
+            <th class="c-num" data-sort="order">#</th>
+            <th class="c-diff" data-sort="difficulty">Difficulty</th>
+            <th data-sort="title">Title / Topics</th>
+            <th class="c-num" data-sort="acc" title="Acceptance rate">Acc %</th>
+            <th class="c-num" data-sort="cc">Companies</th>
+            <th data-sort="paid">Paywall</th>
+            <th class="c-rev" data-sort="revisit" title="Revisit">⚑</th>
+            <th class="c-rev" data-sort="notes" title="Notes">✎</th>
+            <th data-sort="completedAt">Completed</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="pager"></div>
+  </section>
+</main>
+
+<main id="view-analytics" class="analytics hidden"></main>
+
+<div id="banner" class="banner hidden"></div>
+<div id="toasts" class="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
