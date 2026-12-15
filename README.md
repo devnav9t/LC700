@@ -3,6 +3,7 @@
 # 🎯 LC700 Tracker
 
 **A zero-dependency, CSV-backed LeetCode progress tracker with powerful filtering, multi-sort and analytics.**
+**It curates the list of questions provided by liquidslr's [repo](https://github.com/liquidslr/leetcode-company-wise-problems) as on 15/12/2026**
 
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
