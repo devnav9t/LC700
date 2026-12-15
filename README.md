@@ -1,0 +1,172 @@
+<div align="center">
+
+# 🎯 LC700 Tracker
+
+**A zero-dependency, CSV-backed LeetCode progress tracker with powerful filtering, multi-sort and analytics.**
+
+![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
+![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![Storage](https://img.shields.io/badge/storage-CSV-blue)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
+
+[Features](#-features) •
+[Quick Start](#-quick-start) •
+[The LC700 List](#-the-lc700-list) •
+[Data Model](#-data-model) •
+[API](#-api) •
+[Configuration](#%EF%B8%8F-configuration)
+
+</div>
+
+---
+
+## ✨ Features
+
+### 📋 Problems view
+- **Free / Paid lists** – ~3,400 problems with a clear paywall split.
+- **Rich filters** – full-text search (title, notes, topics, companies), difficulty, done / revisit / notes status, paywall state, completion date range (with *Today / 7d / 30d / 90d* shortcuts), acceptance rate, company count and topic count.
+- **Topic & company pickers** – tri-state selection (*include → exclude → clear*) with **match any / match all** modes.
+- **Multi-column sorting** – click a header to sort, **Shift+click** to stack sorts, reorder or reverse them from the sort chips.
+- **Quick actions** – mark done, flag for revisit, add notes, bulk edit, and a **Random unsolved** picker.
+- **Paywall check** – optionally get asked on return whether a problem was paywalled, keeping the free list accurate.
+- **Persistent UI state** – filters, sorting and page size are remembered in `localStorage`.
+
+### 📈 Analytics view
+- KPIs such as **current streak**, **best streak** and **active days**
+- **Activity heatmap** of completed problems
+- **Cumulative progress** over time with selectable ranges
+- **Per-topic** and **per-company** breakdowns (total / solved / remaining / completion %)
+- **Revisit queue** and **recently completed** list
+
+### 🛠 Under the hood
+- **CSV is the single source of truth** – no database, no lock-in.
+- **Live reload** – edits made to the CSV in Excel or an editor are picked up automatically (or use **Reload CSV**).
+- **Safe writes** – atomic temp-file + rename, one-time `.bak` backup per session, and BOM / CRLF preservation.
+- **Zero dependencies** – just Node's standard library.
+
+---
+
+## 🚀 Quick Start
+
+**Prerequisite:** [Node.js](https://nodejs.org) (v18 or newer recommended)
+
+```bash
+git clone https://github.com/<your-username>/LC700.git
+cd LC700
+npm start
+```
+
+Then open **http://localhost:3000**.
+
+> 💡 **Windows:** just double-click [`start.bat`](start.bat). It checks for Node, starts the server and opens your browser.
+
+---
+
+## 🏆 The LC700 List
+
+The **LC700** button in the top bar builds a curated study plan from the free list:
+
+| Difficulty | Count | Selection rule                                  |
+| ---------- | :---: | ----------------------------------------------- |
+| 🟢 Easy    |  200  | Highest number of asking companies              |
+| 🟡 Medium  |  350  | Highest number of asking companies              |
+| 🔴 Hard    |  150  | Highest number of asking companies              |
+| **Total**  | **700** | Paid problems are excluded                    |
+
+---
+
+## 🗂 Data Model
+
+All data lives in [`unique_questions.csv`](unique_questions.csv).
+
+| Column            | Type            | Editable | Description                                  |
+| ----------------- | --------------- | :------: | -------------------------------------------- |
+| `Difficulty`      | `EASY` / `MEDIUM` / `HARD` |    ✗    | Problem difficulty                           |
+| `Title`           | text            |    ✗     | Problem title                                |
+| `Acceptance Rate` | decimal         |    ✗     | Acceptance rate as stored in the CSV         |
+| `Link`            | URL             |    ✗     | LeetCode URL (**unique key**)                |
+| `Topics`          | comma list      |    ✗     | Topic tags                                   |
+| `Companies`       | comma list      |    ✗     | Companies that ask the problem               |
+| `Company Count`   | integer         |    ✗     | Number of companies                          |
+| `Paid`            | `Yes` / `No` / empty |  ✓   | Paywall status (empty = unchecked)           |
+| `Done`            | `Yes` / empty   |    ✓     | Solved flag                                  |
+| `Revisit`         | `Yes` / empty   |    ✓     | Flagged to review again                      |
+| `Notes`           | text            |    ✓     | Free-form notes                              |
+| `Completed At`    | `YYYY-MM-DD`    |    ✓     | Auto-filled with today's date when marking Done |
+
+The tracker columns (`Done`, `Revisit`, `Notes`, `Completed At`) are appended automatically if they are missing.
+
+---
+
+## 🔌 API
+
+A tiny JSON API powers the UI.
+
+| Method  | Endpoint        | Body                          | Description                       |
+| ------- | --------------- | ----------------------------- | --------------------------------- |
+| `GET`   | `/api/problems` | –                             | Returns `{ columns, rows }`       |
+| `PATCH` | `/api/problem`  | `{ link, changes }`           | Update one problem                |
+| `PATCH` | `/api/bulk`     | `{ links: [...], changes }`   | Apply the same changes to many    |
+
+**Example**
+
+```bash
+curl -X PATCH http://localhost:3000/api/problem \
+  -H "Content-Type: application/json" \
+  -d '{"link":"https://leetcode.com/problems/two-sum","changes":{"Done":"Yes"}}'
+```
+
+---
+
+## ⚙️ Configuration
+
+| Variable   | Default                 | Description                         |
+| ---------- | ----------------------- | ----------------------------------- |
+| `PORT`     | `3000`                  | Port the server listens on          |
+| `CSV_PATH` | `./unique_questions.csv` | Path to the CSV file to use        |
+
+```powershell
+# PowerShell
+$env:PORT = 4000; $env:CSV_PATH = "D:\data\my_questions.csv"; npm start
+```
+
+```bash
+# macOS / Linux
+PORT=4000 CSV_PATH=~/my_questions.csv npm start
+```
+
+The server binds to `127.0.0.1` only, so it is not exposed to your network.
+
+---
+
+## 📁 Project Structure
+
+```text
+LC700/
+├── public/
+│   ├── index.html          # UI markup
+│   ├── app.js              # Filtering, sorting, analytics, rendering
+│   └── style.css           # Styling
+├── server.js               # HTTP server + CSV read/write layer
+├── unique_questions.csv    # Problem data & your progress
+├── package.json
+└── start.bat               # Windows one-click launcher
+```
+
+---
+
+## 💾 Backups
+
+On the first save of each session, the server copies the CSV to `unique_questions.csv.bak`. Consider keeping the repository under version control (or a separate private copy) to preserve your progress history.
+
+---
+
+## 📄 License
+
+Released under the [MIT License](package.json).
+
+<div align="center">
+
+Happy grinding! 🚀
+
+</div>
