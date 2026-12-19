@@ -12,10 +12,12 @@
   <nav class="tabs">
     <button class="tab active" data-view="problems">Problems</button>
     <button class="tab" data-view="analytics">Analytics</button>
+    <button class="tab" data-view="tests">Tests</button>
   </nav>
   <button id="lc750Btn" class="lc750" title="The curated 750: 200 Easy · 400 Medium · 150 Hard, in 5 waves">
-    LC750 <span class="lc-sub" id="lc750Sub"></span>
+    <span class="lc-text">LC750</span><span class="lc-sub" id="lc750Sub"></span>
   </button>
+  <div id="setBtns" class="setbtns" aria-label="Practice sets"></div>
   <div class="overall" id="overall"></div>
   <div class="topbar-actions">
     <button id="reloadBtn" class="btn" title="Re-read the CSV from disk">Reload CSV</button>
@@ -149,6 +151,7 @@
 </main>
 
 <main id="view-analytics" class="analytics hidden"></main>
+<main id="view-tests" class="tests hidden"></main>
 
 <div id="toasts" class="toasts"></div>
 <script src="app.js"></script>

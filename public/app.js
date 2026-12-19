@@ -40,6 +40,7 @@ function prepare(r, order) {
     paid: r.Paid === 'Yes',                       // read-only; paid problems live in their own list
     primary: r['Primary Pattern'] || '', secondary: (r['Secondary Patterns'] || '').split(';').map(s => s.trim()).filter(Boolean),
     planOrder: 0, wave: 0, waveName: '', family: '',   // filled in from the LC750 plan
+    set: '',                                           // practice set id (lc350, lc250, ...), filled in below
     done: r.Done === 'Yes', revisit: r.Revisit === 'Yes',
     notes: r.Notes || '', completedAt: r['Completed At'] || '',
     lower: r.Title.toLowerCase(),
@@ -53,20 +54,28 @@ function applyRow(p, r) {
 
 let waves = [];        // [{ wave, name }]
 let families = [];     // ordered by pattern order
+let pracSets = [];     // [{ id, name, mix, links }] practice sets beside LC750 (read-only, CSV order)
+
+function renderSetButtons() {
+  $('#setBtns').innerHTML = pracSets.map(s => `<button class="setbtn" data-set="${esc(s.id)}" title="${esc(`${s.name}: ${s.mix.easy} Easy · ${s.mix.medium} Medium · ${s.mix.hard} Hard`)}">${esc(s.name)} <span class="lc-sub" data-sub="${esc(s.id)}"></span></button>`).join('');
+}
 
 function populatePlanOptions() {
   const opt = (v, l) => `<option value="${esc(v)}">${esc(l)}</option>`;
   $('#f-wave').innerHTML = opt('any', 'Any') + waves.map(w => opt(w.wave, `${w.wave} · ${w.name}`)).join('');
   $('#f-family').innerHTML = opt('any', 'Any') + families.map(f => opt(f, f)).join('');
   $('#f-wave').value = F.wave; $('#f-family').value = F.family;
+  renderSetButtons();
 }
 
 async function loadData() {
   const res = await fetch('/api/problems');
   if (!res.ok) throw new Error('Failed to load problems');
-  const { rows, plan } = await res.json();
+  const { rows, plan, sets } = await res.json();
   problems = rows.map(prepare);
   byLink = new Map(problems.map(p => [p.link, p]));
+  pracSets = sets || [];
+  for (const s of pracSets) for (const l of s.links) { const p = byLink.get(l); if (p) p.set = s.id; }
   const fam = new Map();
   waves = [];
   for (const q of plan || []) {
@@ -110,7 +119,7 @@ async function update(p, changes, { silent } = {}) {
 
 // ---------------------------------------------------------------- state
 const DEFAULT_FILTERS = () => ({
-  list: 'free', lc750: false, wave: 'any', family: 'any',
+  list: 'free', lc750: false, set: '', wave: 'any', family: 'any',
   q: '', inTitle: true, inNotes: false, inTopics: false, inCompanies: false,
   diff: [], done: 'any', revisit: 'any', notes: 'any', from: '', to: '',
   accMin: '', accMax: '', ccMin: '', ccMax: '', tcMin: '', tcMax: '',
@@ -144,6 +153,7 @@ const inPlan = p => p.planOrder > 0;
 function matches(p, f) {
   if (!inList(p, f.list)) return false;
   if ((f.lc750 || f.wave !== 'any' || f.family !== 'any') && !inPlan(p)) return false;
+  if (f.set && p.set !== f.set) return false;
   if (f.wave !== 'any' && String(p.wave) !== f.wave) return false;
   if (f.family !== 'any' && p.family !== f.family) return false;
   if (f.diff.length && !f.diff.includes(p.difficulty)) return false;
@@ -207,7 +217,7 @@ function compare(a, b) {
 }
 
 let filtered = [];
-// With no explicit sort, an LC750 view follows the plan order.
+// With no explicit sort, an LC750 view follows the plan order (practice sets use the default CSV order).
 const planView = () => F.lc750 || F.wave !== 'any' || F.family !== 'any';
 function computeFiltered() {
   filtered = problems.filter(p => matches(p, F));
@@ -247,7 +257,7 @@ function bindFilters() {
   $('#listTabs').addEventListener('click', e => {
     const b = e.target.closest('button[data-list]'); if (!b) return;
     F.list = b.dataset.list;
-    if (F.list === 'paid') { F.lc750 = false; F.wave = F.family = 'any'; syncFilterControls(); }   // plan problems are all free
+    if (F.list === 'paid') { F.lc750 = false; F.set = ''; F.wave = F.family = 'any'; syncFilterControls(); }   // plan and set problems are all free
     expanded = null; onChange();
   });
   // LC750: reset every other filter and show the curated 750 in plan order. Click again to clear.
@@ -256,6 +266,15 @@ function bindFilters() {
     F = DEFAULT_FILTERS(); F.lc750 = on;
     syncFilterControls(); renderPickers(); if (view !== 'problems') setView('problems'); onChange();
     if (on) toast(`LC750: ${problems.filter(inPlan).length} problems in ${waves.length} waves`);
+  });
+  // Practice sets (LC350 / LC250 / ...): reset every other filter and show the set in default order. Click again to clear.
+  $('#setBtns').addEventListener('click', e => {
+    const b = e.target.closest('button[data-set]'); if (!b) return;
+    const on = F.set !== b.dataset.set;
+    F = DEFAULT_FILTERS(); F.set = on ? b.dataset.set : '';
+    syncFilterControls(); renderPickers(); if (view !== 'problems') setView('problems'); onChange();
+    const s = pracSets.find(x => x.id === b.dataset.set);
+    if (on && s) toast(`${s.name}: ${s.links.length} problems (${s.mix.easy} Easy · ${s.mix.medium} Medium · ${s.mix.hard} Hard)`);
   });
   $('#topicSearch').addEventListener('input', renderPickers);
   $('#companySearch').addEventListener('input', renderPickers);
@@ -365,7 +384,7 @@ function renderTable() {
       <td><span class="diff ${p.difficulty}">${p.difficulty[0] + p.difficulty.slice(1).toLowerCase()}</span></td>
       <td class="title"><a class="plink" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
         <div class="topics">${p.topics.map(t => `<span class="tag" data-kind="topics" data-n="${esc(t)}">${esc(t)}</span>`).join('')}</div></td>
-      <td class="wavecell">${p.wave ? `<span title="${esc(p.waveName)}">W${p.wave}</span><small class="muted">${esc(p.family)}</small>` : '<span class="muted">–</span>'}</td>
+      <td class="wavecell">${p.wave ? `<span title="${esc(p.waveName)}">W${p.wave}</span><small class="muted">${esc(p.family)}</small>` : p.set ? `<span>${esc(p.set.toUpperCase())}</span>` : '<span class="muted">–</span>'}</td>
       <td class="num">${isNaN(p.acc) ? '–' : p.acc.toFixed(2)}</td>
       <td class="num">${p.cc}</td>
       <td class="c-rev"><button class="iconbtn ${p.revisit ? 'on' : ''}" data-act="revisit" title="Toggle revisit">⚑</button></td>
@@ -445,6 +464,12 @@ function refreshChrome() {
   const plan = problems.filter(inPlan);
   $('#lc750Sub').textContent = `${plan.filter(p => p.done).length}/${plan.length}`;
   $('#lc750Btn').classList.toggle('on', F.lc750);
+  for (const s of pracSets) {
+    const members = problems.filter(p => p.set === s.id), b = $(`#setBtns [data-set="${s.id}"]`);
+    if (!b) continue;
+    $('.lc-sub', b).textContent = `${members.filter(p => p.done).length}/${members.length}`;
+    b.classList.toggle('on', F.set === s.id);
+  }
   $('#cntFree').textContent = pool.length;
   $('#cntPaid').textContent = problems.length - pool.length;
   $$('#listTabs button').forEach(b => b.classList.toggle('active', b.dataset.list === F.list));
@@ -613,6 +638,7 @@ function renderAnalytics() {
   const rows = an.scope === 'all' ? problems
     : an.scope === 'filtered' ? filtered
     : an.scope === 'lc750' ? problems.filter(inPlan)
+    : an.scope.startsWith('set:') ? problems.filter(p => p.set === an.scope.slice(4))
     : an.scope === 'paid' ? problems.filter(p => p.paid)
     : problems.filter(p => !p.paid);
   const done = rows.filter(p => p.done);
@@ -641,14 +667,15 @@ function renderAnalytics() {
   // average acceptance and company count of solved vs unsolved
   const avg = (arr, f) => arr.length ? arr.reduce((a, p) => a + f(p), 0) / arr.length : 0;
   const rem = rows.filter(p => !p.done);
-  const scopeWaves = waves.map(w => {
+  // Waves belong to LC750 only; practice sets have no wave structure.
+  const scopeWaves = an.scope.startsWith('set:') ? [] : waves.map(w => {
     const all = rows.filter(p => p.wave === w.wave);
     return { ...w, total: all.length, done: all.filter(p => p.done).length };
   }).filter(w => w.total);
 
   $('#view-analytics').innerHTML = `
     <div class="scopebar"><b>Scope:</b>
-      <select data-an="scope">${opt('lc750', an.scope, 'LC750 plan')}${opt('free', an.scope, 'Free list')}${opt('paid', an.scope, 'Paid list')}${opt('all', an.scope, 'Free + paid')}${opt('filtered', an.scope, `Current filtered set (${filtered.length})`)}</select>
+      <select data-an="scope">${opt('lc750', an.scope, 'LC750 plan')}${pracSets.map(s => opt('set:' + s.id, an.scope, `${s.name} set`)).join('')}${opt('free', an.scope, 'Free list')}${opt('paid', an.scope, 'Paid list')}${opt('all', an.scope, 'Free + paid')}${opt('filtered', an.scope, `Current filtered set (${filtered.length})`)}</select>
       <span>${rows.length} problems</span></div>
 
     <div class="kpis">
@@ -719,6 +746,236 @@ function bindAnalytics() {
   });
 }
 
+// ---------------------------------------------------------------- interview tests
+// Attempts are recorded by the server in the tests JSON file; the browser only renders them and runs the clock.
+const T = { data: null, id: null, q: '', filter: 'all', shown: 50, busy: false, syncing: false };
+const OUT_LABEL = { done: 'Done', timeout: 'Timed out', abandoned: 'Abandoned' };
+const fmtClock = s => {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return h ? `${h}:${pad(m)}:${pad(x)}` : `${pad(m)}:${pad(x)}`;
+};
+const attemptsOf = t => t.attempts || [];
+const liveOf = t => attemptsOf(t).find(a => a.status === 'in_progress');
+const scoreOf = a => a.questions.filter(q => q.outcome === 'done').length;
+const testState = t => liveOf(t) ? 'live' : attemptsOf(t).length ? 'attempted' : 'new';
+const minDone = () => (T.data && T.data.minDoneSeconds) || 300;
+
+async function loadTests() {
+  const res = await fetch('/api/tests');
+  if (!res.ok) throw new Error('Failed to load interview tests');
+  T.data = await res.json();
+}
+
+async function testAct(body) {
+  const res = await fetch('/api/test-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await res.json();
+  if (!res.ok) throw new Error(j.error || 'Request failed');
+  const i = T.data.tests.findIndex(t => t.test_id === j.test_id);
+  if (i >= 0) T.data.tests[i] = j;
+  return j;
+}
+
+function renderTests() {
+  const el = $('#view-tests');
+  if (!T.data) { el.innerHTML = '<div class="empty">Loading tests…</div>'; return; }
+  if (!T.data.tests.length) { el.innerHTML = '<div class="empty">No interview tests found. Check that LC_Interview_Tests_515.json exists next to server.js.</div>'; return; }
+  if (T.id && T.data.tests.some(t => t.test_id === T.id)) renderTestDetail(); else { T.id = null; renderTestList(); }
+}
+
+function renderTestList() {
+  const all = T.data.tests;
+  const n = s => all.filter(t => testState(t) === s).length;
+  const opt = (v, l) => `<option value="${v}" ${T.filter === v ? 'selected' : ''}>${l}</option>`;
+  $('#view-tests').innerHTML = `<h2>Interview tests</h2>
+    <div class="sub">${all.length} tests · ${all[0].questions.length} questions each · ${all[0].total_time_display || all[0].total_time_minutes + ' min'} per test · ${n('attempted')} attempted${n('live') ? ` · ${n('live')} in progress` : ''}</div>
+    <div class="bar-row">
+      <input type="search" id="tSearch" placeholder="Search test id, title or pattern" value="${esc(T.q)}">
+      <select id="tFilter">${opt('all', 'All tests')}${opt('new', 'Not started')}${opt('live', 'In progress')}${opt('attempted', 'Attempted')}</select>
+    </div>
+    <div class="tablewrap"><table><thead><tr><th>Test</th><th>Patterns</th><th>Status</th><th class="c-num">Attempts</th><th class="c-num">Best</th></tr></thead><tbody id="tRows"></tbody></table></div>
+    <div class="pager" id="tMore"></div>`;
+  renderTestRows();
+}
+
+function renderTestRows() {
+  const q = T.q.toLowerCase().trim();
+  const list = T.data.tests.filter(t => (T.filter === 'all' || testState(t) === T.filter) &&
+    (!q || t.test_id.toLowerCase().includes(q) || t.questions.some(x => x.title.toLowerCase().includes(q) || (x.primary_pattern || '').toLowerCase().includes(q))));
+  $('#tRows').innerHTML = list.slice(0, T.shown).map(t => {
+    const st = testState(t), done = attemptsOf(t).filter(a => a.status !== 'in_progress').map(scoreOf);
+    const pats = [...new Set(t.questions.map(x => x.primary_pattern).filter(Boolean))].join(' · ');
+    return `<tr class="trow" data-test="${esc(t.test_id)}"><td><b>${esc(t.test_id.replace('LC-INTERVIEW-', 'Test '))}</b></td>
+      <td class="muted">${esc(pats)}</td>
+      <td><span class="status ${st}">${st === 'live' ? 'In progress' : st === 'attempted' ? 'Attempted' : 'Not started'}</span></td>
+      <td class="num">${attemptsOf(t).length || '–'}</td>
+      <td class="num">${done.length ? Math.max(...done) + '/' + t.questions.length : '–'}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="empty">No tests match.</td></tr>';
+  $('#tMore').innerHTML = list.length > T.shown
+    ? `<button class="btn small" data-act="more">Show more</button><span class="muted">${T.shown} of ${list.length}</span>` : '';
+}
+
+function attemptSummary(t, a) {
+  const secs = a.questions.reduce((s, q) => s + (q.seconds || 0), 0);
+  return `<div class="attempt"><div class="ah"><span><b>${scoreOf(a)}/${t.questions.length} done</b> · ${esc(OUT_LABEL[a.status] || (a.status === 'completed' ? 'Finished' : 'Abandoned'))}</span>
+      <span class="muted">${esc(new Date(a.startedAt).toLocaleString())} · ${fmtClock(secs)} spent</span></div>
+    <ul>${a.questions.map((q, i) => `<li><span class="diff ${t.questions[i].difficulty.toUpperCase()}">${t.questions[i].difficulty[0]}</span>
+      <span class="t">${esc(t.questions[i].title)}</span>
+      ${q.outcome ? `<span class="out ${q.outcome}">${OUT_LABEL[q.outcome]}</span><span class="muted">${fmtClock(q.seconds)} / ${t.questions[i].time_minutes}:00</span>` : '<span class="muted">not attempted</span>'}</li>`).join('')}</ul></div>`;
+}
+
+// Suggested pacing for one question: ~20% understand + plan, ~50% code, ~30% test and tidy up.
+const pacing = min => {
+  const plan = Math.max(1, Math.round(min * 0.2)), code = Math.round(min * 0.5);
+  return { plan, code, test: min - plan - code };
+};
+
+function guidePanel(t, live) {
+  const lim = {};
+  for (const q of t.questions) lim[q.difficulty] = q.time_minutes;
+  const budget = Object.entries(lim).map(([d, m]) => `<span class="diff ${d.toUpperCase()}">${esc(d)}</span> ${m} min`).join(' · ');
+  const md = minDone() / 60;
+  return `<details class="guide" ${live ? '' : 'open'}><summary>How this test works</summary>
+    <div class="guide-grid">
+      <div><h4>Rules</h4><ul>
+        <li>Time per question: ${budget}. Total ${esc(t.total_time_display || t.total_time_minutes + ' min')}.</li>
+        <li>Work one question at a time, in any order. <b>Start</b> opens it on LeetCode and starts its countdown.</li>
+        <li>The other questions stay locked until the running one is <b>marked done</b> or its <b>time runs out</b>.</li>
+        <li><b>Mark done</b> unlocks ${md} minutes after you start a question, so you can't skip ahead.</li>
+        <li>A question left running past its limit is recorded as <b>timed out</b>, even if you close this page.</li>
+        <li>Mark a question done only if you actually solved it. Every attempt is saved below.</li>
+      </ul></div>
+      <div><h4>Tips</h4><ul>
+        <li>Use a plain editor tab: no autocomplete help, no looking at solutions or hints.</li>
+        <li>Spend the first minutes restating the problem, listing edge cases and picking an approach before you type.</li>
+        <li>Say your time and space complexity out loud, as you would in an interview.</li>
+        <li>Run the examples and an edge case yourself before you submit.</li>
+        <li>If you're stuck at the halfway mark, simplify: get a brute force working, then improve it.</li>
+        <li>Pick an order up front. Many people take the Easy first to bank a solve.</li>
+      </ul></div>
+    </div></details>`;
+}
+
+function renderTestDetail() {
+  const t = T.data.tests.find(x => x.test_id === T.id);
+  const live = liveOf(t);
+  const past = attemptsOf(t).filter(a => a !== live).reverse();
+  const running = live ? live.questions.findIndex(q => q.startedAt && !q.endedAt) : -1;
+  const scores = past.map(scoreOf);
+  const rows = t.questions.map((q, i) => {
+    const aq = live && live.questions[i];
+    const locked = live && running >= 0 && i !== running && !aq.outcome;
+    const pc = pacing(q.time_minutes);
+    const limitChip = `<span class="limit" title="Time limit for this question">${q.time_minutes} min</span>`;
+    let act = '', extra = '';
+    if (aq && aq.outcome) act = `<span class="out ${aq.outcome}">${OUT_LABEL[aq.outcome]}</span><span class="muted">${fmtClock(aq.seconds)} of ${q.time_minutes}:00</span>`;
+    else if (aq && aq.startedAt) {
+      act = `<span class="timer" data-start="${esc(aq.startedAt)}" data-limit="${q.time_minutes * 60}" title="Time left"></span>
+        <a class="btn small" href="${esc(q.url)}" target="_blank" rel="noopener">Open</a>
+        <button class="btn small primary" data-act="finish" data-i="${i}" data-start="${esc(aq.startedAt)}" disabled>Mark done</button>`;
+      extra = `<div class="qprog"><i data-start="${esc(aq.startedAt)}" data-limit="${q.time_minutes * 60}"></i></div>
+        <div class="qhint">Started ${esc(new Date(aq.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))} · limit ${q.time_minutes}:00 · suggested pace: plan ${pc.plan} · code ${pc.code} · test ${pc.test} min</div>`;
+    } else if (aq) act = `<button class="btn small primary" data-act="startq" data-i="${i}" ${locked ? 'disabled' : ''}>Start</button>`;
+    else extra = `<div class="qhint">Suggested pace: plan ${pc.plan} · code ${pc.code} · test ${pc.test} min</div>`;
+    return `<div class="qcard ${locked ? 'locked' : ''}"><span class="muted">${i + 1}</span>
+      <span class="diff ${q.difficulty.toUpperCase()}">${esc(q.difficulty)}</span>
+      <div><div class="qt">${esc(q.title)} ${limitChip}</div><div class="qm">${esc(q.primary_pattern || '')} · ${q.company_count} companies</div>${extra}</div>
+      <div class="qa">${act}</div></div>`;
+  }).join('');
+
+  let strip = '';
+  if (live) {
+    const closed = live.questions.reduce((s, q) => s + (q.endedAt ? q.seconds || 0 : 0), 0);
+    const runQ = running >= 0 ? live.questions[running] : null;
+    const next = live.questions.findIndex(q => !q.startedAt);
+    strip = `<div class="strip">
+      <div><div class="l">Solved</div><div class="v">${scoreOf(live)}/${t.questions.length}</div></div>
+      <div><div class="l">Attempt time</div><div class="v" data-since="${esc(live.startedAt)}">0:00</div></div>
+      <div><div class="l">Time on questions</div><div class="v" data-base="${closed}" ${runQ ? `data-start="${esc(runQ.startedAt)}"` : ''}>0:00</div>
+        <div class="s">of ${t.questions.reduce((s, q) => s + q.time_minutes, 0)}:00 budget</div></div>
+      <div class="grow"><div class="l">Now</div><div class="v small">${runQ ? `Question ${running + 1}: ${esc(t.questions[running].title)}` : next >= 0 ? 'Choose a question and press Start' : 'All questions closed'}</div></div></div>`;
+  }
+
+  $('#view-tests').innerHTML = `<div class="thead"><div><h2>${esc(t.test_id)}</h2>
+      <div class="sub">${t.questions.length} questions · ${esc(t.total_time_display || t.total_time_minutes + ' min')}${scores.length ? ` · ${past.length} past attempt${past.length > 1 ? 's' : ''}, best ${Math.max(...scores)}/${t.questions.length}` : ' · not attempted yet'}</div></div>
+      <div class="acts"><button class="btn" data-act="back">All tests</button>
+      ${live ? '<button class="btn" data-act="abandon">End attempt</button>' : '<button class="btn primary" data-act="starttest">Start test</button>'}</div></div>
+    ${strip}
+    ${live ? '' : '<div class="sub">Press <b>Start test</b> to unlock the questions. No timer runs until you start an individual question.</div>'}
+    <div class="panel">${rows}</div>
+    ${guidePanel(t, live)}
+    <h3 class="sec">Past attempts</h3>
+    <div class="panel">${past.map(a => attemptSummary(t, a)).join('') || '<div class="attempt muted">No finished attempts yet.</div>'}</div>`;
+  tickTests();
+}
+
+// Runs every second: updates clocks and enables "Mark done" once the minimum time has passed.
+function tickTests() {
+  if (view !== 'tests' || !T.id) return;
+  const now = Date.now();
+  let expired = false;
+  $$('#view-tests .timer').forEach(el => {
+    const left = Number(el.dataset.limit) - (now - Date.parse(el.dataset.start)) / 1000;
+    el.textContent = fmtClock(left);
+    el.classList.toggle('low', left <= 60);
+    if (left <= 0) expired = true;
+  });
+  $$('#view-tests button[data-act=finish]').forEach(b => {
+    const wait = minDone() - (now - Date.parse(b.dataset.start)) / 1000;
+    b.disabled = wait > 0;
+    b.textContent = wait > 0 ? `Mark done in ${fmtClock(wait)}` : 'Mark done';
+  });
+  $$('#view-tests .qprog i').forEach(el => {
+    el.style.width = Math.min(100, 100 * (now - Date.parse(el.dataset.start)) / 1000 / Number(el.dataset.limit)) + '%';
+  });
+  $$('#view-tests [data-since]').forEach(el => { el.textContent = fmtClock((now - Date.parse(el.dataset.since)) / 1000); });
+  $$('#view-tests .strip [data-base]').forEach(el => {
+    const run = el.dataset.start ? (now - Date.parse(el.dataset.start)) / 1000 : 0;
+    el.textContent = fmtClock(Number(el.dataset.base) + run);
+  });
+  if (expired && !T.syncing) {
+    T.syncing = true;
+    testAct({ testId: T.id, action: 'sync' })
+      .then(() => { toast('Time is up — question recorded as timed out'); renderTests(); })
+      .catch(e => toast(e.message, true))
+      .finally(() => { T.syncing = false; });
+  }
+}
+setInterval(tickTests, 1000);
+
+function bindTests() {
+  const el = $('#view-tests');
+  el.addEventListener('input', e => {
+    if (e.target.id === 'tSearch') { T.q = e.target.value; T.shown = 50; renderTestRows(); }
+  });
+  el.addEventListener('change', e => {
+    if (e.target.id === 'tFilter') { T.filter = e.target.value; T.shown = 50; renderTestRows(); }
+  });
+  el.addEventListener('click', async e => {
+    const row = e.target.closest('tr.trow');
+    if (row) { T.id = row.dataset.test; renderTests(); window.scrollTo({ top: 0 }); return; }
+    const b = e.target.closest('button[data-act]'); if (!b || b.disabled || T.busy) return;
+    const act = b.dataset.act, i = Number(b.dataset.i);
+    if (act === 'more') { T.shown += 50; renderTestRows(); return; }
+    if (act === 'back') { T.id = null; renderTests(); return; }
+    if (act === 'abandon' && !confirm('End this attempt? Any running question is recorded as abandoned.')) return;
+    const t = T.data.tests.find(x => x.test_id === T.id);
+    T.busy = true;
+    // Open the tab inside the click so the browser doesn't treat it as a blocked popup.
+    const win = act === 'startq' ? window.open('', '_blank') : null;
+    try {
+      await testAct({ testId: T.id, action: { starttest: 'start-test', startq: 'start-question', finish: 'finish-question', abandon: 'abandon' }[act], index: i });
+      if (win) { win.opener = null; win.location.href = t.questions[i].url; }
+      else if (act === 'startq') toast('Popup blocked — use the Open link', true);
+      if (act === 'finish') toast('Marked as done');
+    } catch (err) {
+      if (win) win.close();
+      toast(err.message, true);
+    } finally { T.busy = false; }
+    renderTests();
+  });
+}
+
 // ---------------------------------------------------------------- views
 let view = 'problems';
 function setView(v) {
@@ -726,6 +983,8 @@ function setView(v) {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
   $('#view-problems').classList.toggle('hidden', v !== 'problems');
   $('#view-analytics').classList.toggle('hidden', v !== 'analytics');
+  $('#view-tests').classList.toggle('hidden', v !== 'tests');
+  if (v === 'tests') loadTests().then(() => { if (view === 'tests') renderTests(); }).catch(e => toast(e.message, true));
   render();
 }
 
@@ -733,16 +992,17 @@ function render() {
   refreshChrome();
   computeFiltered();
   if (view === 'problems') { renderSortBar(); renderTable(); }
-  else renderAnalytics();
+  else if (view === 'analytics') renderAnalytics();
+  else renderTests();
 }
 
 // ---------------------------------------------------------------- init
 async function init() {
   $$('.tab').forEach(t => t.addEventListener('click', () => setView(t.dataset.view)));
   $('#reloadBtn').addEventListener('click', async () => {
-    try { await loadData(); populatePlanOptions(); renderPickers(); render(); toast('Reloaded from CSV'); } catch (e) { toast(e.message, true); }
+    try { await loadData(); if (view === 'tests') await loadTests(); populatePlanOptions(); renderPickers(); render(); toast('Reloaded from disk'); } catch (e) { toast(e.message, true); }
   });
-  bindFilters(); bindSort(); bindTable(); bindAnalytics();
+  bindFilters(); bindSort(); bindTable(); bindAnalytics(); bindTests();
   try { await loadData(); } catch (e) { $('#tbody').innerHTML = `<tr><td colspan="10" class="empty">${esc(e.message)} — is the server running?</td></tr>`; return; }
   populatePlanOptions(); syncFilterControls(); renderPickers(); render();
 }

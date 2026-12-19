@@ -1,6 +1,7 @@
 // LC750 tracker server — zero dependencies. The CSV is the single source of truth.
 // unique_questions.csv holds every problem plus your progress; the LC750 plan CSV is a read-only
-// ordering (waves / pattern families) layered on top of it.
+// ordering (waves / pattern families) layered on top of it. The interview-test JSON holds the
+// test bank and every recorded attempt.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -8,6 +9,9 @@ const path = require('path');
 const PORT = process.env.PORT || 3000;
 const CSV_PATH = path.resolve(process.env.CSV_PATH || path.join(__dirname, 'unique_questions.csv'));
 const PLAN_PATH = path.resolve(process.env.PLAN_PATH || path.join(__dirname, 'Question_Bank_750_Ordered_5_Waves.csv'));
+const TESTS_PATH = path.resolve(process.env.TESTS_PATH || path.join(__dirname, 'LC_Interview_Tests_515.json'));
+const SETS_PATH = path.resolve(process.env.SETS_PATH || path.join(__dirname, 'Problem_Sets.json'));
+const MIN_DONE_SECONDS = 5 * 60;      // a test question can only be marked done after this long
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // Columns added by the tracker (appended to the CSV if missing).
@@ -109,10 +113,135 @@ function loadPlan() {
   }
 }
 
-// Pick up edits made to the CSVs outside the website.
+// ---------- Interview tests + attempts (same JSON file) ----------
+// Each test may carry `attempts: [{ id, startedAt, finishedAt, status, questions: [{ startedAt, endedAt, outcome, seconds }] }]`
+// where questions[i] lines up with test.questions[i]. status: in_progress | completed | abandoned.
+// outcome: done | timeout | abandoned | null (never started).
+let testsDoc = null;
+let testsMtime = 0;
+let testsBackedUp = false;
+
+function saveTests() {
+  if (!testsBackedUp) {
+    try { fs.copyFileSync(TESTS_PATH, TESTS_PATH + '.bak'); } catch (_) { /* ignore */ }
+    testsBackedUp = true;
+  }
+  const tmp = TESTS_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(testsDoc, null, 2), 'utf8');
+  try { fs.renameSync(tmp, TESTS_PATH); } catch (e) { fs.unlinkSync(tmp); throw e; }
+  testsMtime = fs.statSync(TESTS_PATH).mtimeMs;
+}
+
+function settleAttempt(a) {
+  if (a.status === 'in_progress' && a.questions.every(q => q.outcome)) {
+    a.status = 'completed';
+    a.finishedAt = a.questions.map(q => q.endedAt).sort().pop();
+    return true;
+  }
+  return false;
+}
+
+// A running question whose time limit has passed is closed as a timeout, even if the browser was closed.
+function resolveExpired(now = Date.now()) {
+  let changed = false;
+  for (const t of testsDoc.tests) for (const a of t.attempts || []) {
+    if (a.status !== 'in_progress') continue;
+    a.questions.forEach((q, i) => {
+      if (!q.startedAt || q.endedAt) return;
+      const limit = t.questions[i].time_minutes * 60000, end = Date.parse(q.startedAt) + limit;
+      if (now >= end) { q.endedAt = new Date(end).toISOString(); q.outcome = 'timeout'; q.seconds = limit / 1000; changed = true; }
+    });
+    if (settleAttempt(a)) changed = true;
+  }
+  return changed;
+}
+
+function loadTests() {
+  try {
+    testsDoc = JSON.parse(fs.readFileSync(TESTS_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    if (!Array.isArray(testsDoc.tests)) throw new Error('missing "tests" array');
+    testsMtime = fs.statSync(TESTS_PATH).mtimeMs;
+    if (resolveExpired()) saveTests();
+  } catch (e) {
+    testsDoc = null; testsMtime = 0;
+    console.warn(`Interview tests not loaded (${TESTS_PATH}): ${e.message}`);
+  }
+}
+
+function testAction({ testId, action, index }) {
+  if (!testsDoc) throw new Error('Interview tests are not loaded');
+  const t = testsDoc.tests.find(x => x.test_id === testId);
+  if (!t) throw Object.assign(new Error('Unknown test: ' + testId), { status: 404 });
+  resolveExpired();
+  t.attempts = t.attempts || [];
+  const live = t.attempts.find(a => a.status === 'in_progress');
+  const now = Date.now(), nowIso = new Date(now).toISOString();
+  const question = () => {
+    if (!live) throw new Error('No attempt in progress');
+    const q = live.questions[index];
+    if (!Number.isInteger(index) || !q) throw new Error('Invalid question');
+    return q;
+  };
+  switch (action) {
+    case 'sync': break;
+    case 'start-test':
+      if (live) throw new Error('This test already has an attempt in progress');
+      t.attempts.push({
+        id: 'a' + now.toString(36), startedAt: nowIso, finishedAt: null, status: 'in_progress',
+        questions: t.questions.map(() => ({ startedAt: null, endedAt: null, outcome: null, seconds: null })),
+      });
+      break;
+    case 'start-question': {
+      const q = question();
+      if (q.outcome || q.startedAt) throw new Error('Question already started');
+      if (live.questions.some(x => x.startedAt && !x.endedAt)) throw new Error('Finish the running question first');
+      q.startedAt = nowIso;
+      break;
+    }
+    case 'finish-question': {
+      const q = question();
+      if (!q.startedAt || q.endedAt) throw new Error('Question is not running (time may be up)');
+      const elapsed = Math.floor((now - Date.parse(q.startedAt)) / 1000);
+      if (elapsed < MIN_DONE_SECONDS) throw new Error(`A question can be marked done after ${MIN_DONE_SECONDS / 60} minutes`);
+      q.endedAt = nowIso; q.outcome = 'done'; q.seconds = elapsed;
+      settleAttempt(live);
+      break;
+    }
+    case 'abandon': {
+      if (!live) throw new Error('No attempt in progress');
+      for (const q of live.questions) {
+        if (q.startedAt && !q.endedAt) { q.endedAt = nowIso; q.outcome = 'abandoned'; q.seconds = Math.floor((now - Date.parse(q.startedAt)) / 1000); }
+      }
+      live.status = 'abandoned'; live.finishedAt = nowIso;
+      break;
+    }
+    default: throw new Error('Unknown action: ' + action);
+  }
+  saveTests();
+  return t;
+}
+
+// ---------- Practice sets: LC350 / LC250 / ... (read-only; built by scripts/build_sets.js) ----------
+let sets = [];
+let setsMtime = 0;
+
+function loadSets() {
+  try {
+    const doc = JSON.parse(fs.readFileSync(SETS_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    sets = (doc.sets || []).map(s => ({ id: s.id, name: s.name, mix: s.mix, links: s.links }));
+    setsMtime = fs.statSync(SETS_PATH).mtimeMs;
+  } catch (e) {
+    sets = []; setsMtime = 0;
+    console.warn(`Problem sets not loaded (${SETS_PATH}): ${e.message}`);
+  }
+}
+
+// Pick up edits made to the data files outside the website.
 function refreshIfChanged() {
+  try { if (fs.statSync(SETS_PATH).mtimeMs !== setsMtime) loadSets(); } catch (_) { /* ignore */ }
   try { if (fs.statSync(CSV_PATH).mtimeMs !== lastMtime) load(); } catch (_) { /* ignore */ }
   try { if (fs.statSync(PLAN_PATH).mtimeMs !== planMtime) loadPlan(); } catch (_) { /* ignore */ }
+  try { if (fs.statSync(TESTS_PATH).mtimeMs !== testsMtime) loadTests(); } catch (_) { /* ignore */ }
 }
 
 // ---------- Validation ----------
@@ -174,7 +303,16 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/problems' && req.method === 'GET') {
       refreshIfChanged();
-      return sendJSON(res, 200, { columns, rows, plan });
+      return sendJSON(res, 200, { columns, rows, plan, sets });
+    }
+    if (url.pathname === '/api/tests' && req.method === 'GET') {
+      refreshIfChanged();
+      if (testsDoc && resolveExpired()) saveTests();
+      return sendJSON(res, 200, { metadata: testsDoc && testsDoc.metadata, tests: testsDoc ? testsDoc.tests : [], minDoneSeconds: MIN_DONE_SECONDS });
+    }
+    if (url.pathname === '/api/test-action' && req.method === 'POST') {
+      refreshIfChanged();
+      return sendJSON(res, 200, testAction(await readBody(req)));
     }
     if (url.pathname === '/api/problem' && req.method === 'PATCH') {
       refreshIfChanged();
@@ -208,8 +346,11 @@ const server = http.createServer(async (req, res) => {
 
 load();
 loadPlan();
+loadSets();
+loadTests();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`LC750 tracker running at http://localhost:${PORT}`);
   console.log(`CSV: ${CSV_PATH} (${rows.length} problems)`);
   console.log(`Plan: ${PLAN_PATH} (${plan.length} problems)`);
+  console.log(`Tests: ${TESTS_PATH} (${testsDoc ? testsDoc.tests.length : 0} tests)`);
 });

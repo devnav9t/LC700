@@ -33,6 +33,15 @@
 - **Pattern info** – expand a row to see its primary / secondary patterns.
 - **Persistent UI state** – filters, sorting and page size are remembered in `localStorage`.
 
+- **Practice sets** – LC350, LC250, LC150 and LC75 buttons sit beside LC750 (see [Practice sets](#practice-sets)).
+
+### Tests view (interview simulations)
+- **515 timed tests** from [`LC_Interview_Tests_515.json`](LC_Interview_Tests_515.json), each a set of questions with a per-question time limit (Easy 20 · Medium 35 · Hard 50 min).
+- **Start test** unlocks its questions. **Start** on a question opens it on LeetCode and starts its countdown; every other question stays locked until that one is **marked done** or its **time runs out**.
+- **Mark done** only becomes available **5 minutes** after starting a question. This is enforced by the server.
+- A question that runs past its limit is recorded as **timed out**, even if the browser was closed meanwhile.
+- **Every attempt is recorded** in the same JSON file (an `attempts` array on each test) and shown under *Past attempts* on that test's screen, with per-question outcome and time spent.
+
 ### Analytics view
 - KPIs such as **current streak**, **best streak** and **active days**
 - **Progress per LC750 wave**
@@ -90,6 +99,26 @@ The plan file is **read-only** and only supplies the ordering (`Question Order`,
 
 ---
 
+## Practice sets
+
+Smaller sets that sit beside the LC750 plan. LC750 stays the primary plan; these are separate sets with their own progress, analytics scope and default (CSV) order. They have no waves or pattern ordering.
+
+| Set   | Easy | Medium | Hard | Total |
+| ----- | :--: | :----: | :--: | :---: |
+| LC350 | 100  |  175   |  75  |  350  |
+| LC250 |  75  |  125   |  50  |  250  |
+| LC150 |  35  |   70   |  45  |  150  |
+| LC75  |  20  |   40   |  15  |   75  |
+
+- **Free problems only.** Paid problems never appear in a set.
+- **About 45% of each set comes from LC750**, the rest from free problems outside LC750.
+- **No two sets share a problem.** Problems are interleaved across primary patterns (higher company count first within a pattern) and dealt out in proportion to set size, so each set gets a broad spread of patterns instead of one set taking all the best problems.
+- Sets are defined in [`Problem_Sets.json`](Problem_Sets.json) (lists of problem links, read-only) and are produced by `node scripts/build_sets.js`. The script is deterministic and fails if any rule above is broken. Re-run it if you change the main CSV or the LC750 plan.
+
+Click a set's button to view it (click again to clear), or pick it as a scope in **Analytics**.
+
+---
+
 ## Data Model
 
 All data and progress live in [`unique_questions.csv`](unique_questions.csv).
@@ -144,6 +173,7 @@ curl -X PATCH http://localhost:3000/api/problem \
 | `PORT`      | `3000`                                     | Port the server listens on          |
 | `CSV_PATH`  | `./unique_questions.csv`                   | Path to the main CSV (progress)     |
 | `PLAN_PATH` | `./Question_Bank_750_Ordered_5_Waves.csv`  | Path to the LC750 plan CSV          |
+| `SETS_PATH` | `./Problem_Sets.json`                      | Path to the practice sets JSON      |
 
 ```powershell
 # PowerShell
@@ -170,6 +200,9 @@ LC750/
 ├── server.js                                  # HTTP server + CSV read/write layer
 ├── unique_questions.csv                       # All problems & your progress
 ├── Question_Bank_750_Ordered_5_Waves.csv      # LC750 plan (read-only ordering)
+├── LC_Interview_Tests_515.json                # Interview tests + recorded attempts
+├── Problem_Sets.json                          # LC350 / LC250 / LC150 / LC75 (read-only)
+├── scripts/build_sets.js                      # Regenerates Problem_Sets.json
 ├── package.json
 └── start.bat                                  # Windows one-click launcher
 ```
