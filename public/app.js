@@ -761,14 +761,25 @@ const scoreOf = a => a.questions.filter(q => q.outcome === 'done').length;
 const testState = t => liveOf(t) ? 'live' : attemptsOf(t).length ? 'attempted' : 'new';
 const minDone = () => (T.data && T.data.minDoneSeconds) || 300;
 
+// Attempt timestamps are written by the server, so timers use the server's clock. A phone whose clock is a
+// few minutes off would otherwise show wrong countdowns. skew = server time - device time (ms).
+let clockSkew = 0;
+const serverNow = () => Date.now() + clockSkew;
+function noteServerTime(res) {
+  const t = Number(res.headers.get('X-Server-Time'));
+  if (t) clockSkew = t - Date.now();
+}
+
 async function loadTests() {
   const res = await fetch('/api/tests');
   if (!res.ok) throw new Error('Failed to load interview tests');
+  noteServerTime(res);
   T.data = await res.json();
 }
 
 async function testAct(body) {
   const res = await fetch('/api/test-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  noteServerTime(res);
   const j = await res.json();
   if (!res.ok) throw new Error(j.error || 'Request failed');
   const i = T.data.tests.findIndex(t => t.test_id === j.test_id);
@@ -912,7 +923,7 @@ function renderTestDetail() {
 // Runs every second: updates clocks and enables "Mark done" once the minimum time has passed.
 function tickTests() {
   if (view !== 'tests' || !T.id) return;
-  const now = Date.now();
+  const now = serverNow();
   let expired = false;
   $$('#view-tests .timer').forEach(el => {
     const left = Number(el.dataset.limit) - (now - Date.parse(el.dataset.start)) / 1000;
@@ -995,6 +1006,38 @@ function render() {
   else if (view === 'analytics') renderAnalytics();
   else renderTests();
 }
+
+// ---------------------------------------------------------------- PWA: service worker, offline badge, refresh on return
+// Service workers need a secure context: https, or http on localhost. Over plain http on a LAN IP the site
+// still works in the browser; it just can't be installed as an app on Android.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* not fatal */ });
+}
+
+function setOffline(off) {
+  document.body.classList.toggle('offline', off);
+  $('#offlineBar').classList.toggle('hidden', !off);
+}
+window.addEventListener('online', () => { setOffline(false); refreshFromServer(); });
+window.addEventListener('offline', () => setOffline(true));
+
+// A phone suspends installed apps; when you come back, pick up changes made on another device and
+// re-sync the test clocks. Skipped while you are typing so a note you are editing is never overwritten.
+let refreshing = false;
+async function refreshFromServer() {
+  if (refreshing || document.hidden) return;
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  refreshing = true;
+  try {
+    await loadData();
+    if (view === 'tests') await loadTests();
+    populatePlanOptions(); renderPickers(); render();
+    setOffline(false);
+  } catch (_) { setOffline(true); }
+  finally { refreshing = false; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshFromServer(); });
 
 // ---------------------------------------------------------------- init
 async function init() {

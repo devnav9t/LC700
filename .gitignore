@@ -1,0 +1,2 @@
+# Local HTTPS certificates and private keys: never commit these.
+certs/

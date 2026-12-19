@@ -4,7 +4,12 @@
   "description": "CSV-backed LeetCode problem tracker with filtering, sorting and analytics",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "lan": "node server.js --lan",
+    "lan:https": "node server.js --lan --https",
+    "cert": "node scripts/make_cert.js",
+    "icons": "node scripts/build_icons.js",
+    "sets": "node scripts/build_sets.js"
   },
   "license": "MIT"
 }

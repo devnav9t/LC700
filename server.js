@@ -3,7 +3,10 @@
 // ordering (waves / pattern families) layered on top of it. The interview-test JSON holds the
 // test bank and every recorded attempt.
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
+const net = require('net');
+const os = require('os');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
@@ -13,6 +16,50 @@ const TESTS_PATH = path.resolve(process.env.TESTS_PATH || path.join(__dirname, '
 const SETS_PATH = path.resolve(process.env.SETS_PATH || path.join(__dirname, 'Problem_Sets.json'));
 const MIN_DONE_SECONDS = 5 * 60;      // a test question can only be marked done after this long
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// ---------- Network exposure ----------
+// Default: loopback only. `--lan` (or LAN=1) listens on every interface so phones and tablets on the same
+// network can connect; requests are then limited to private-network clients (see isPrivateAddr / hostAllowed).
+// `--https` (or HTTPS=1) serves TLS from certs/cert.pem + certs/key.pem, which installing the PWA on Android needs.
+const ARGS = process.argv.slice(2);
+const flag = (name, env) => ARGS.includes('--' + name) || /^(1|true|yes)$/i.test(process.env[env] || '');
+const LAN = flag('lan', 'LAN');
+const USE_HTTPS = flag('https', 'HTTPS');
+const HOST = process.env.HOST || (LAN ? '0.0.0.0' : '127.0.0.1');
+const EXPOSED = !['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const CERT_PATH = path.resolve(process.env.HTTPS_CERT || path.join(__dirname, 'certs', 'cert.pem'));
+const KEY_PATH = path.resolve(process.env.HTTPS_KEY || path.join(__dirname, 'certs', 'key.pem'));
+const EXTRA_HOSTS = (process.env.ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
+// Loopback, RFC 1918, link-local, IPv6 ULA / link-local and the CGNAT range used by Tailscale.
+function isPrivateAddr(addr = '') {
+  addr = addr.replace(/^::ffff:/i, '').toLowerCase();
+  if (net.isIPv4(addr)) {
+    const [a, b] = addr.split('.').map(Number);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return addr === '::1' || /^f[cd]/.test(addr) || /^fe[89ab]/.test(addr);
+}
+
+// Blocks DNS-rebinding: a hostile site pointing its own domain at this machine would arrive with that domain in
+// the Host header. Accept IP literals, single-label names (localhost, my-pc), *.local (mDNS) and ALLOWED_HOSTS.
+function hostAllowed(hostHeader = '') {
+  if (!hostHeader) return false;
+  if (hostHeader.startsWith('[')) return true;                     // IPv6 literal
+  const name = hostHeader.split(':')[0].toLowerCase();
+  return !!name && (net.isIP(name) !== 0 || !name.includes('.') || name.endsWith('.local') || EXTRA_HOSTS.includes(name));
+}
+
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const i of list || []) {
+      if ((i.family === 'IPv4' || i.family === 4) && !i.internal && !i.address.startsWith('169.254.')) out.push(i.address);
+    }
+  }
+  return out;
+}
 
 // Columns added by the tracker (appended to the CSV if missing).
 const TRACKER_COLUMNS = ['Done', 'Revisit', 'Notes', 'Completed At'];
@@ -265,11 +312,13 @@ function localToday() {
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
+// X-Server-Time lets a phone with a drifting clock keep the test timers in step with the server's timestamps.
 function sendJSON(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Server-Time': String(Date.now()) });
   res.end(body);
 }
 
@@ -298,8 +347,19 @@ function applyChanges(link, changes) {
   return row;
 }
 
-const server = http.createServer(async (req, res) => {
+const handler = async (req, res) => {
   try {
+    // Only reachable-from-network checks matter when we listen beyond loopback.
+    if (EXPOSED) {
+      if (!isPrivateAddr(req.socket.remoteAddress)) { res.writeHead(403); return res.end('Forbidden: private networks only'); }
+      if (!hostAllowed(req.headers.host)) { res.writeHead(421); return res.end('Unrecognised Host header (set ALLOWED_HOSTS to permit it)'); }
+    }
+    // Writes must come from this site itself, so another web page can't post to the tracker from a browser.
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin) {
+      let same = false;
+      try { same = new URL(req.headers.origin).host === req.headers.host; } catch (_) { /* malformed Origin */ }
+      if (!same) return sendJSON(res, 403, { error: 'Cross-origin request blocked' });
+    }
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/problems' && req.method === 'GET') {
       refreshIfChanged();
@@ -337,19 +397,44 @@ const server = http.createServer(async (req, res) => {
     if (!file.startsWith(PUBLIC_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       res.writeHead(404); return res.end('Not found');
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' };
+    if (path.basename(file) === 'sw.js') headers['Service-Worker-Allowed'] = '/';
+    res.writeHead(200, headers);
     fs.createReadStream(file).pipe(res);
   } catch (e) {
     sendJSON(res, e.status || 400, { error: e.message });
   }
-});
+};
+
+let useTls = USE_HTTPS;
+let server;
+if (useTls) {
+  try {
+    server = https.createServer({ cert: fs.readFileSync(CERT_PATH), key: fs.readFileSync(KEY_PATH) }, handler);
+  } catch (e) {
+    console.error(`HTTPS requested but the certificate could not be loaded (${e.message}).`);
+    console.error(`Expected ${CERT_PATH} and ${KEY_PATH}. See "HTTPS" in the README (mkcert / openssl).`);
+    process.exit(1);
+  }
+} else server = http.createServer(handler);
 
 load();
 loadPlan();
 loadSets();
 loadTests();
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`LC750 tracker running at http://localhost:${PORT}`);
+server.on('error', e => {
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Set PORT to another value.` : `Server error: ${e.message}`);
+  process.exit(1);
+});
+server.listen(PORT, HOST, () => {
+  const scheme = useTls ? 'https' : 'http';
+  console.log(`LC750 tracker running at ${scheme}://localhost:${PORT}`);
+  if (EXPOSED) {
+    const ips = lanAddresses();
+    console.log(`Network access (same Wi-Fi / LAN only):${ips.length ? '' : ' no LAN address found'}`);
+    for (const ip of ips) console.log(`  ${scheme}://${ip}:${PORT}`);
+    if (!useTls) console.log('  Note: phones can browse over http, but "Install app" on Android needs HTTPS (run with --https).');
+  }
   console.log(`CSV: ${CSV_PATH} (${rows.length} problems)`);
   console.log(`Plan: ${PLAN_PATH} (${plan.length} problems)`);
   console.log(`Tests: ${TESTS_PATH} (${testsDoc ? testsDoc.tests.length : 0} tests)`);

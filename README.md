@@ -12,6 +12,7 @@
 
 [Features](#features) •
 [Quick Start](#quick-start) •
+[Phone & PWA](#use-it-from-your-phone-lan--pwa) •
 [The LC750 Plan](#the-lc750-plan) •
 [Data Model](#data-model) •
 [API](#api) •
@@ -70,7 +71,68 @@ npm start
 
 Then open **http://localhost:3000**.
 
-> **Windows:** just double-click [`start.bat`](start.bat). It checks for Node, starts the server and opens your browser.
+**One-click launchers** (check for Node, start the server and open your browser):
+
+| OS            | Command                                  |
+| ------------- | ---------------------------------------- |
+| Windows       | double-click [`start.bat`](start.bat)    |
+| Linux / macOS | `./start.sh` (run `chmod +x start.sh` once if needed) |
+
+Both accept the same flags: `--lan` (reachable from your phone) and `--https` (see below).
+
+---
+
+## Use it from your phone (LAN + PWA)
+
+By default the server only listens on your own computer. To use it from an iPhone, iPad or Android device on the **same Wi-Fi**:
+
+```bash
+./start.sh --lan        # Linux / macOS
+start.bat --lan         # Windows
+npm run lan             # any OS
+```
+
+The console prints the addresses to open, for example `http://192.168.1.8:3000`. Open that on your phone. Your progress is stored on the computer, so every device sees the same data. When you switch back to the app it refreshes itself.
+
+If the page doesn't load, the usual cause is the computer's firewall: allow Node.js on **private** networks (Windows prompts the first time; on macOS allow incoming connections for `node`; on Linux open the port, e.g. `sudo ufw allow 3000/tcp`).
+
+### Install it as an app (PWA)
+
+The app ships a manifest, icons and a service worker, so it can be added to the home screen and opens full screen, like a native app.
+
+| Device | How |
+| ------ | --- |
+| **iPhone / iPad** (Safari) | Share button → **Add to Home Screen**. Works over plain `http`. |
+| **Android** (Chrome) | Needs **HTTPS** to show *Install app*. Over plain `http` you can still use *Add to Home screen* (a shortcut that opens in the browser). |
+
+Browsers only run service workers (offline support, installability) on **HTTPS** or `localhost`. Over plain `http` on a LAN address the site works fully, but it can't be installed as a true app on Android and has no offline cache.
+
+### HTTPS (for installing on Android, and offline support)
+
+```bash
+npm run cert         # creates certs/cert.pem + certs/key.pem for localhost and your LAN IPs
+npm run lan:https    # or: ./start.sh --lan --https
+```
+
+- With [`mkcert`](https://github.com/FiloSottile/mkcert) installed, the certificate is signed by a local CA. Copy the CA file printed by `npm run cert` (`rootCA.pem`) to your phone and trust it:
+  - **iPhone:** AirDrop/email the file, open it, install the profile in *Settings → General → VPN & Device Management*, then enable it in *Settings → General → About → Certificate Trust Settings*.
+  - **Android:** *Settings → Security → Encryption & credentials → Install a certificate → CA certificate*.
+- Without `mkcert` the script falls back to a self-signed certificate via `openssl`. Browsers will warn about it, and Android Chrome may refuse to install the app.
+- If your computer's IP address changes (new Wi-Fi, DHCP), run `npm run cert` again.
+- `certs/` is git-ignored. Never share the `rootCA-key.pem` that mkcert keeps on your computer.
+
+### Offline behaviour
+
+With the service worker active, the app opens instantly and, if the server is switched off, still shows the last data it loaded, with a red banner. **Nothing can be saved while it is unreachable** (marking done, notes and test attempts all need the server), so start the server before you start a test.
+
+### Security
+
+The tracker has no login, so `--lan` is meant for a **home or trusted network only**:
+
+- Only clients on private addresses (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, link-local, Tailscale `100.64.x.x`) are served; anything else gets a 403.
+- Requests with an unexpected `Host` header are rejected (this blocks DNS-rebinding attacks). If you reach the server through a custom name, add it to `ALLOWED_HOSTS` (comma separated).
+- Writes from another website's page are rejected (`Origin` must match).
+- Anyone on the same network **can** read and change your progress, so don't use `--lan` on public Wi-Fi.
 
 ---
 
@@ -174,6 +236,11 @@ curl -X PATCH http://localhost:3000/api/problem \
 | `CSV_PATH`  | `./unique_questions.csv`                   | Path to the main CSV (progress)     |
 | `PLAN_PATH` | `./Question_Bank_750_Ordered_5_Waves.csv`  | Path to the LC750 plan CSV          |
 | `SETS_PATH` | `./Problem_Sets.json`                      | Path to the practice sets JSON      |
+| `LAN`       | off                                        | `1` = listen on all interfaces (same as `--lan`) |
+| `HOST`      | `127.0.0.1` (`0.0.0.0` with `--lan`)       | Address to bind to                  |
+| `HTTPS`     | off                                        | `1` = serve HTTPS (same as `--https`) |
+| `HTTPS_CERT` / `HTTPS_KEY` | `./certs/cert.pem` / `./certs/key.pem` | Certificate and key for HTTPS |
+| `ALLOWED_HOSTS` | –                                      | Extra `Host` names to accept when exposed (comma separated) |
 
 ```powershell
 # PowerShell
@@ -185,7 +252,7 @@ $env:PORT = 4000; $env:CSV_PATH = "D:\data\my_questions.csv"; npm start
 PORT=4000 CSV_PATH=~/my_questions.csv npm start
 ```
 
-The server binds to `127.0.0.1` only, so it is not exposed to your network.
+Without `--lan` the server binds to `127.0.0.1` only, so it is not exposed to your network.
 
 ---
 
@@ -196,15 +263,19 @@ LC750/
 ├── public/
 │   ├── index.html          # UI markup
 │   ├── app.js              # Filtering, sorting, analytics, rendering
-│   └── style.css           # Styling
+│   ├── style.css           # Styling (responsive, touch friendly)
+│   ├── manifest.webmanifest, sw.js, icons/   # PWA
 ├── server.js                                  # HTTP server + CSV read/write layer
 ├── unique_questions.csv                       # All problems & your progress
 ├── Question_Bank_750_Ordered_5_Waves.csv      # LC750 plan (read-only ordering)
 ├── LC_Interview_Tests_515.json                # Interview tests + recorded attempts
 ├── Problem_Sets.json                          # LC350 / LC250 / LC150 / LC75 (read-only)
 ├── scripts/build_sets.js                      # Regenerates Problem_Sets.json
+├── scripts/build_icons.js                     # Regenerates the PWA icons
+├── scripts/make_cert.js                       # Creates certs/ for --https
 ├── package.json
-└── start.bat                                  # Windows one-click launcher
+├── start.bat                                  # Windows launcher
+└── start.sh                                   # Linux / macOS launcher
 ```
 
 ---

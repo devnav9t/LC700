@@ -259,3 +259,76 @@ svg .grid { stroke: var(--border); }
 ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
 .pick::-webkit-scrollbar, .detail .taglist::-webkit-scrollbar { width: 8px; }
+
+/* ---------------------------------------------------------------- phones, tablets and the installed app */
+.offlinebar { background: var(--hard); color: #fff; text-align: center; font-size: 12px; padding: 6px 12px; padding-top: calc(6px + env(safe-area-inset-top)); }
+html { -webkit-text-size-adjust: 100%; }
+body { overscroll-behavior-y: none; }
+.topbar { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); padding-top: calc(10px + env(safe-area-inset-top)); }
+.toasts { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); }
+.filters { padding-left: max(16px, env(safe-area-inset-left)); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+
+/* Touch devices have no hover, so the row icons must always be visible, and targets need to be finger sized. */
+@media (hover: none) {
+  .iconbtn { color: var(--muted); }
+  .iconbtn.on { color: var(--medium); }
+  .iconbtn.note.on { color: var(--accent); }
+  tr.row:hover td { background: transparent; }
+}
+@media (pointer: coarse) {
+  .btn, .tab, .setbtn, .seg button, .quick button, .listtabs button, .pick button, .chip button { min-height: 40px; }
+  .btn.small { min-height: 36px; padding: 4px 12px; }
+  .iconbtn { min-width: 40px; min-height: 40px; font-size: 18px; }
+  .tag { padding: 3px 9px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .checks label { min-height: 32px; }
+}
+/* 16px inputs stop iOS Safari zooming the page when a field is focused. */
+@media (max-width: 900px) {
+  input[type=search], input[type=number], input[type=date], select, textarea { font-size: 16px; }
+}
+
+@media (max-width: 760px) {
+  .topbar { gap: 8px 12px; padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+  .brand { display: none; }
+  .topbar { position: static; }                    /* a three-row sticky header would eat a phone screen */
+  .tabs { order: 1; width: 100%; }
+  .tab { flex: 1; text-align: center; }
+  .lc750 { order: 2; padding: 6px 14px; font-size: 13px; }
+  .setbtns { order: 3; flex: 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .setbtns::-webkit-scrollbar { display: none; }
+  .setbtn { flex: none; }
+  .overall { order: 4; width: 100%; flex-basis: 100%; min-width: 0; flex-wrap: wrap; gap: 4px 10px; }
+  .overall .bar { flex-basis: 100%; max-width: none; order: 5; }
+  .topbar-actions { order: 2; margin-left: auto; }
+  #reloadBtn { font-size: 0; padding: 0; width: 40px; height: 36px; position: relative; }
+  #reloadBtn::before { content: "\21BB"; font-size: 18px; }
+  .layout, .analytics, .tests { padding: 12px; }
+  .toolbar { gap: 8px; }
+  .sortbar { flex-basis: 100%; order: 3; }
+  .toolbar-right { margin-left: auto; }
+  /* Table: drop the less important columns on small screens (acceptance, company count, completed date). Tap a row's # to expand it. */
+  #table th:nth-child(6), #table td:nth-child(6), #table th:nth-child(7), #table td:nth-child(7), #table th:nth-child(10), #table td:nth-child(10) { display: none; }
+  th, td { padding: 8px 6px; }
+  .c-diff { width: 64px; }
+  .wavecell small { max-width: 90px; }
+  .strip { gap: 14px 20px; padding: 12px; }
+  .thead .acts { width: 100%; }
+  .thead .acts .btn { flex: 1; }
+  .qcard { padding: 12px; }
+  .timer { font-size: 22px; }
+  .attempt li { flex-wrap: wrap; }
+  .attempt li .t { flex-basis: 100%; white-space: normal; order: 2; }
+  .pager { flex-wrap: wrap; }
+  .kpis { grid-template-columns: repeat(2, 1fr); }
+  .scopebar { flex-wrap: wrap; }
+  .prow { grid-template-columns: 100px 1fr 80px; }
+}
+@media (max-width: 420px) {
+  #table th:nth-child(5), #table td:nth-child(5) { display: none; }      /* wave / set column */
+  .listtabs { gap: 14px; }
+}
+/* Installed app on a phone in landscape: keep the content clear of the notch. */
+@media (display-mode: standalone) {
+  body { padding-bottom: env(safe-area-inset-bottom); }
+}
