@@ -1,5 +1,5 @@
 'use strict';
-/* LC700 Tracker — front end. All state is persisted to the CSV through the server API. */
+/* LC750 Tracker — front end. All state is persisted to the CSV through the server API. */
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -37,23 +37,45 @@ function prepare(r, order) {
     acc: parseFloat(r['Acceptance Rate']) * 100, topics, companies,
     topicSet: new Set(topics), companySet: new Set(companies),
     cc: parseInt(r['Company Count'], 10) || companies.length, tc: topics.length,
-    paid: r.Paid || '', done: r.Done === 'Yes', revisit: r.Revisit === 'Yes',
+    paid: r.Paid === 'Yes',                       // read-only; paid problems live in their own list
+    primary: r['Primary Pattern'] || '', secondary: (r['Secondary Patterns'] || '').split(';').map(s => s.trim()).filter(Boolean),
+    planOrder: 0, wave: 0, waveName: '', family: '',   // filled in from the LC750 plan
+    done: r.Done === 'Yes', revisit: r.Revisit === 'Yes',
     notes: r.Notes || '', completedAt: r['Completed At'] || '',
     lower: r.Title.toLowerCase(),
   };
 }
 
 function applyRow(p, r) {
-  p.paid = r.Paid || ''; p.done = r.Done === 'Yes'; p.revisit = r.Revisit === 'Yes';
+  p.done = r.Done === 'Yes'; p.revisit = r.Revisit === 'Yes';
   p.notes = r.Notes || ''; p.completedAt = r['Completed At'] || '';
+}
+
+let waves = [];        // [{ wave, name }]
+let families = [];     // ordered by pattern order
+
+function populatePlanOptions() {
+  const opt = (v, l) => `<option value="${esc(v)}">${esc(l)}</option>`;
+  $('#f-wave').innerHTML = opt('any', 'Any') + waves.map(w => opt(w.wave, `${w.wave} · ${w.name}`)).join('');
+  $('#f-family').innerHTML = opt('any', 'Any') + families.map(f => opt(f, f)).join('');
+  $('#f-wave').value = F.wave; $('#f-family').value = F.family;
 }
 
 async function loadData() {
   const res = await fetch('/api/problems');
   if (!res.ok) throw new Error('Failed to load problems');
-  const { rows } = await res.json();
+  const { rows, plan } = await res.json();
   problems = rows.map(prepare);
   byLink = new Map(problems.map(p => [p.link, p]));
+  const fam = new Map();
+  waves = [];
+  for (const q of plan || []) {
+    const p = byLink.get(q.link); if (!p) continue;
+    Object.assign(p, { planOrder: q.order, wave: q.wave, waveName: q.waveName, family: q.family });
+    if (!waves.some(w => w.wave === q.wave)) waves.push({ wave: q.wave, name: q.waveName });
+    if (!fam.has(q.family)) fam.set(q.family, q.patternOrder);
+  }
+  families = [...fam].sort((a, b) => a[1] - b[1]).map(([f]) => f);
   topicCounts = new Map(); companyCounts = new Map();
   for (const p of problems) {
     p.topics.forEach(t => topicCounts.set(t, (topicCounts.get(t) || 0) + 1));
@@ -61,7 +83,7 @@ async function loadData() {
   }
 }
 
-const COL = { paid: 'Paid', done: 'Done', revisit: 'Revisit', notes: 'Notes', completedAt: 'Completed At' };
+const COL = { done: 'Done', revisit: 'Revisit', notes: 'Notes', completedAt: 'Completed At' };
 const toCSV = (k, v) => (k === 'done' || k === 'revisit') ? (v ? 'Yes' : '') : v;
 
 // Optimistic update; server is authoritative and rewrites the CSV.
@@ -87,60 +109,47 @@ async function update(p, changes, { silent } = {}) {
 }
 
 // ---------------------------------------------------------------- state
-const LC700_QUOTA = { EASY: 200, MEDIUM: 350, HARD: 150 };
 const DEFAULT_FILTERS = () => ({
-  list: 'free', lc700: false,
+  list: 'free', lc750: false, wave: 'any', family: 'any',
   q: '', inTitle: true, inNotes: false, inTopics: false, inCompanies: false,
-  diff: [], done: 'any', revisit: 'any', notes: 'any', paid: 'any', from: '', to: '',
+  diff: [], done: 'any', revisit: 'any', notes: 'any', from: '', to: '',
   accMin: '', accMax: '', ccMin: '', ccMax: '', tcMin: '', tcMax: '',
   topics: {}, topicMode: 'any', companies: {}, companyMode: 'any',
 });
 let F = DEFAULT_FILTERS();
 let sortSpec = [];            // [{key, dir: 1|-1}]
 let page = 1, pageSize = 50, expanded = null;
-let settings = { promptAfterOpen: true };
-let pending = null;
 
 try {
-  const saved = JSON.parse(localStorage.getItem('lc700.state') || '{}');
-  if (saved.F) F = Object.assign(DEFAULT_FILTERS(), saved.F);
-  if (!['any', 'free', 'unchecked'].includes(F.paid)) F.paid = 'any';
-  if (saved.sortSpec) sortSpec = saved.sortSpec;
+  const saved = JSON.parse(localStorage.getItem('lc750.state') || localStorage.getItem('lc700.state') || '{}');
+  if (saved.F) {
+    const { lc700, paid, ...rest } = saved.F;            // drop filters from the previous version
+    F = Object.assign(DEFAULT_FILTERS(), rest);
+  }
+  if (saved.sortSpec) sortSpec = saved.sortSpec.filter(s => s.key !== 'paid');
   if (saved.pageSize) pageSize = saved.pageSize;
-  if (saved.settings) settings = Object.assign(settings, saved.settings);
 } catch (_) { /* ignore corrupt state */ }
 
-const persist = () => localStorage.setItem('lc700.state', JSON.stringify({ F, sortSpec, pageSize, settings }));
+const persist = () => localStorage.setItem('lc750.state', JSON.stringify({ F, sortSpec, pageSize }));
 
 // ---------------------------------------------------------------- filtering and sorting
 const num = v => v === '' || v == null ? null : Number(v);
 
 // Paid problems live in their own list; the free list holds everything else.
-const inList = (p, list) => (p.paid === 'Yes') === (list === 'paid');
+const inList = (p, list) => p.paid === (list === 'paid');
 
-// LC700 = the top 200 Easy / 350 Medium / 150 Hard free problems, ranked by company count.
-// Marking a problem as paid removes it from the set and the next free one takes its place.
-let lc700Links = new Set();
-function updateLC700() {
-  lc700Links = new Set();
-  for (const d of Object.keys(LC700_QUOTA)) {
-    problems.filter(p => p.difficulty === d && p.paid !== 'Yes')
-      .sort((a, b) => b.cc - a.cc || a.order - b.order)
-      .slice(0, LC700_QUOTA[d]).forEach(p => lc700Links.add(p.link));
-  }
-}
+// LC750 = the curated plan CSV (planOrder > 0), shown in plan order.
+const inPlan = p => p.planOrder > 0;
 
 function matches(p, f) {
   if (!inList(p, f.list)) return false;
-  if (f.lc700 && !lc700Links.has(p.link)) return false;
+  if ((f.lc750 || f.wave !== 'any' || f.family !== 'any') && !inPlan(p)) return false;
+  if (f.wave !== 'any' && String(p.wave) !== f.wave) return false;
+  if (f.family !== 'any' && p.family !== f.family) return false;
   if (f.diff.length && !f.diff.includes(p.difficulty)) return false;
   if (f.done !== 'any' && p.done !== (f.done === 'yes')) return false;
   if (f.revisit !== 'any' && p.revisit !== (f.revisit === 'yes')) return false;
   if (f.notes !== 'any' && !!p.notes.trim() !== (f.notes === 'yes')) return false;
-  switch (f.paid) {
-    case 'free': if (p.paid !== 'No') return false; break;
-    case 'unchecked': if (p.paid !== '') return false; break;
-  }
   if (f.from && (!p.completedAt || p.completedAt < f.from)) return false;
   if (f.to && (!p.completedAt || p.completedAt > f.to)) return false;
   const rng = (v, lo, hi) => (lo === null || v >= lo) && (hi === null || v <= hi);
@@ -171,12 +180,12 @@ function matches(p, f) {
 
 const SORTS = {
   order: { label: 'CSV order', get: p => p.order, def: 1 },
+  plan: { label: 'LC750 order', get: p => p.planOrder || 1e9, def: 1 },
   title: { label: 'Title', get: p => p.lower, def: 1 },
   difficulty: { label: 'Difficulty', get: p => DIFF_RANK[p.difficulty] || 9, def: 1 },
   acc: { label: 'Acceptance', get: p => p.acc, def: -1 },
   cc: { label: 'Company count', get: p => p.cc, def: -1 },
   tc: { label: 'Topic count', get: p => p.tc, def: -1 },
-  paid: { label: 'Paywall', get: p => p.paid === 'Yes' ? 2 : p.paid === 'No' ? 1 : 0, def: -1 },
   done: { label: 'Done', get: p => p.done ? 1 : 0, def: -1 },
   revisit: { label: 'Revisit', get: p => p.revisit ? 1 : 0, def: -1 },
   notes: { label: 'Notes length', get: p => p.notes.length, def: -1 },
@@ -198,9 +207,12 @@ function compare(a, b) {
 }
 
 let filtered = [];
+// With no explicit sort, an LC750 view follows the plan order.
+const planView = () => F.lc750 || F.wave !== 'any' || F.family !== 'any';
 function computeFiltered() {
   filtered = problems.filter(p => matches(p, F));
   if (sortSpec.length) filtered.sort(compare);
+  else if (planView()) filtered.sort((a, b) => a.planOrder - b.planOrder);
 }
 
 // ---------------------------------------------------------------- filter panel
@@ -208,10 +220,9 @@ function syncFilterControls() {
   $('#f-q').value = F.q;
   for (const k of ['inTitle', 'inNotes', 'inTopics', 'inCompanies']) $('#f-' + k).checked = F[k];
   $$('#f-diff button').forEach(b => b.classList.toggle('on', F.diff.includes(b.dataset.d)));
-  for (const k of ['done', 'revisit', 'notes', 'paid', 'topicMode', 'companyMode']) $('#f-' + k).value = F[k];
+  for (const k of ['done', 'revisit', 'notes', 'wave', 'family', 'topicMode', 'companyMode']) $('#f-' + k).value = F[k];
   for (const k of ['from', 'to', 'accMin', 'accMax', 'ccMin', 'ccMax', 'tcMin', 'tcMax']) $('#f-' + k).value = F[k];
   $('#pageSize').value = String(pageSize);
-  $('#promptAfterOpen').checked = settings.promptAfterOpen;
 }
 
 function bindFilters() {
@@ -225,7 +236,7 @@ function bindFilters() {
     F.diff = F.diff.includes(d) ? F.diff.filter(x => x !== d) : [...F.diff, d];
     syncFilterControls(); onChange();
   });
-  for (const k of ['done', 'revisit', 'notes', 'paid', 'topicMode', 'companyMode', 'from', 'to', 'accMin', 'accMax', 'ccMin', 'ccMax', 'tcMin', 'tcMax'])
+  for (const k of ['done', 'revisit', 'notes', 'wave', 'family', 'topicMode', 'companyMode', 'from', 'to', 'accMin', 'accMax', 'ccMin', 'ccMax', 'tcMin', 'tcMax'])
     $('#f-' + k).addEventListener('input', e => { F[k] = e.target.value; if (k.endsWith('Mode')) renderPickers(); onChange(); });
   $('#quickDates').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -235,15 +246,16 @@ function bindFilters() {
   $('#resetFilters').addEventListener('click', () => { const list = F.list; F = DEFAULT_FILTERS(); F.list = list; syncFilterControls(); renderPickers(); onChange(); });
   $('#listTabs').addEventListener('click', e => {
     const b = e.target.closest('button[data-list]'); if (!b) return;
-    F.list = b.dataset.list; if (F.list === 'paid') { F.paid = 'any'; $('#f-paid').value = 'any'; F.lc700 = false; }
+    F.list = b.dataset.list;
+    if (F.list === 'paid') { F.lc750 = false; F.wave = F.family = 'any'; syncFilterControls(); }   // plan problems are all free
     expanded = null; onChange();
   });
-  // LC700: reset every other filter and show the 200 Easy / 350 Medium / 150 Hard set. Click again to clear.
-  $('#lc700Btn').addEventListener('click', () => {
-    const on = !F.lc700;
-    F = DEFAULT_FILTERS(); F.lc700 = on;
+  // LC750: reset every other filter and show the curated 750 in plan order. Click again to clear.
+  $('#lc750Btn').addEventListener('click', () => {
+    const on = !F.lc750;
+    F = DEFAULT_FILTERS(); F.lc750 = on;
     syncFilterControls(); renderPickers(); if (view !== 'problems') setView('problems'); onChange();
-    if (on) toast(`LC700: ${lc700Links.size} problems (200 Easy · 350 Medium · 150 Hard)`);
+    if (on) toast(`LC750: ${problems.filter(inPlan).length} problems in ${waves.length} waves`);
   });
   $('#topicSearch').addEventListener('input', renderPickers);
   $('#companySearch').addEventListener('input', renderPickers);
@@ -319,16 +331,12 @@ function renderSortBar() {
 }
 
 // ---------------------------------------------------------------- table
-function paidCell(p) {
-  if (p.paid === 'Yes') return `<span class="badge paid">PAID</span> <button class="btn small" data-act="free" title="This is actually free">Unmark</button>`;
-  const badge = p.paid === 'No' ? '<span class="badge free" title="Verified free">free</span>' : '<span class="muted" title="Not checked yet">–</span>';
-  return `${badge} <button class="btn small" data-act="paid" title="Behind a paywall? Mark as Paid">Mark paid</button>`;
-}
-
 function detailRow(p) {
   const tags = (arr, kind) => arr.map(x => `<span class="tag" data-kind="${kind}" data-n="${esc(x)}">${esc(x)}</span>`).join('');
+  const pattern = p.primary ? `<h4>Pattern</h4><p class="pattern"><b>${esc(p.primary)}</b>${p.secondary.length ? `<br><span class="muted">${esc(p.secondary.join(' · '))}</span>` : ''}</p>` : '';
   return `<tr class="detail" data-link="${esc(p.link)}"><td colspan="10"><div class="detail-grid">
     <div>
+      ${pattern}
       <h4>Topics (${p.tc})</h4><div class="taglist">${tags(p.topics, 'topics')}</div>
       <h4>Companies (${p.cc})</h4><div class="taglist">${tags(p.companies, 'companies')}</div>
     </div>
@@ -353,13 +361,13 @@ function renderTable() {
   } else {
     $('#tbody').innerHTML = slice.map(p => `<tr class="row ${p.done ? 'done' : ''}" data-link="${esc(p.link)}">
       <td class="c-done"><input type="checkbox" data-act="done" ${p.done ? 'checked' : ''} title="Mark done"></td>
-      <td class="num" data-act="expand" style="cursor:pointer">${p.order + 1}</td>
+      <td class="num" data-act="expand" style="cursor:pointer">${planView() && p.planOrder ? p.planOrder : p.order + 1}</td>
       <td><span class="diff ${p.difficulty}">${p.difficulty[0] + p.difficulty.slice(1).toLowerCase()}</span></td>
-      <td class="title"><a class="plink" href="${esc(p.link)}" target="_blank" rel="noopener">${p.paid === 'Yes' ? '<span class="lock" title="Paid">🔒</span>' : ''}${esc(p.title)}</a>
+      <td class="title"><a class="plink" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
         <div class="topics">${p.topics.map(t => `<span class="tag" data-kind="topics" data-n="${esc(t)}">${esc(t)}</span>`).join('')}</div></td>
+      <td class="wavecell">${p.wave ? `<span title="${esc(p.waveName)}">W${p.wave}</span><small class="muted">${esc(p.family)}</small>` : '<span class="muted">–</span>'}</td>
       <td class="num">${isNaN(p.acc) ? '–' : p.acc.toFixed(2)}</td>
       <td class="num">${p.cc}</td>
-      <td class="paycell">${paidCell(p)}</td>
       <td class="c-rev"><button class="iconbtn ${p.revisit ? 'on' : ''}" data-act="revisit" title="Toggle revisit">⚑</button></td>
       <td class="c-rev"><button class="iconbtn note ${p.notes.trim() ? 'on' : ''}" data-act="expand" title="${p.notes.trim() ? esc(p.notes.slice(0, 120)) : 'Details and notes'}">✎</button></td>
       <td>${esc(p.completedAt) || '<span class="muted">–</span>'}</td>
@@ -383,8 +391,6 @@ function bindTable() {
       map[tag.dataset.n] = 'inc'; page = 1; persist(); renderPickers(); render();
       return;
     }
-    const plink = e.target.closest('a.plink');
-    if (plink) { const p = byLink.get(plink.closest('tr').dataset.link); pending = p; return; }
     const el = e.target.closest('[data-act]'); if (!el) return;
     const tr = el.closest('tr'); const p = byLink.get(tr.dataset.link);
     switch (el.dataset.act) {
@@ -395,8 +401,6 @@ function bindTable() {
         break;
       }
       case 'revisit': update(p, { revisit: !p.revisit }); break;
-      case 'paid': update(p, { paid: 'Yes' }); toast(`Marked "${p.title}" as Paid`); break;
-      case 'free': update(p, { paid: 'No' }); toast(`Unmarked "${p.title}"`); break;
     }
   });
   $('#tbody').addEventListener('change', e => {
@@ -417,8 +421,7 @@ function bindTable() {
   $('#randomBtn').addEventListener('click', () => {
     const pool = filtered.filter(p => !p.done);
     if (!pool.length) return toast('No unsolved problems in the current results');
-    const p = pool[Math.floor(Math.random() * pool.length)];
-    pending = p; window.open(p.link, '_blank', 'noopener');
+    window.open(pool[Math.floor(Math.random() * pool.length)].link, '_blank', 'noopener');
   });
   const setFilters = open => {
     $('#filters').classList.toggle('open', open);
@@ -431,47 +434,24 @@ function bindTable() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') setFilters(false); });
 }
 
-// ---------------------------------------------------------------- paywall prompt after opening a link
-function showBanner() {
-  if (!pending || !settings.promptAfterOpen) { pending = null; return; }
-  const p = pending; pending = null;
-  if (p.paid !== '') return;       // already classified
-  const b = $('#banner');
-  b.innerHTML = `<span>Was <b>${esc(p.title)}</b> behind a paywall?</span>
-    <button class="btn danger" data-a="paid">Yes, mark Paid</button>
-    <button class="btn" data-a="free">No, it's free</button>
-    <button class="btn" data-a="skip">Dismiss</button>`;
-  b.classList.remove('hidden');
-  b.onclick = e => {
-    const a = e.target.dataset.a; if (!a) return;
-    b.classList.add('hidden');
-    if (a === 'paid') update(p, { paid: 'Yes' });
-    if (a === 'free') update(p, { paid: 'No' });
-  };
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(showBanner, 200); });
-window.addEventListener('focus', () => setTimeout(showBanner, 200));
-
 // ---------------------------------------------------------------- overall progress bar (top)
 function refreshChrome() {
-  updateLC700();
-  const pool = problems.filter(p => p.paid !== 'Yes');       // paid problems are tracked separately
+  const pool = problems.filter(p => !p.paid);                // paid problems are tracked separately
   const done = pool.filter(p => p.done);
   const by = d => done.filter(p => p.difficulty === d).length;
   $('#overall').innerHTML = `<span><b>${done.length}</b> / ${pool.length} (${fmtPct(done.length, pool.length)})</span>
     <span class="bar"><i style="width:${100 * by('EASY') / pool.length}%;background:var(--easy)"></i><i style="width:${100 * by('MEDIUM') / pool.length}%;background:var(--medium)"></i><i style="width:${100 * by('HARD') / pool.length}%;background:var(--hard)"></i></span>
     <span>E ${by('EASY')} · M ${by('MEDIUM')} · H ${by('HARD')}</span>`;
-  const lcDone = problems.filter(p => p.done && lc700Links.has(p.link)).length;
-  $('#lc700Sub').textContent = `${lcDone}/${lc700Links.size}`;
-  $('#lc700Btn').classList.toggle('on', F.lc700);
-  $('#cntFree').textContent = `(${pool.length})`;
-  $('#cntPaid').textContent = `(${problems.length - pool.length})`;
+  const plan = problems.filter(inPlan);
+  $('#lc750Sub').textContent = `${plan.filter(p => p.done).length}/${plan.length}`;
+  $('#lc750Btn').classList.toggle('on', F.lc750);
+  $('#cntFree').textContent = pool.length;
+  $('#cntPaid').textContent = problems.length - pool.length;
   $$('#listTabs button').forEach(b => b.classList.toggle('active', b.dataset.list === F.list));
-  $('#f-paid').disabled = F.list === 'paid';
 }
 
 // ---------------------------------------------------------------- analytics
-const an = { scope: 'all', gran: 'day', range: '90', tSort: 'total', tMin: '5', tLimit: '30', cSort: 'total', cMin: '5', cLimit: '30', cumRange: 'all' };
+const an = { scope: 'lc750', gran: 'day', range: '90', tSort: 'total', tMin: '5', tLimit: '30', cSort: 'total', cMin: '5', cLimit: '30', cumRange: 'all' };
 
 function svgBars(data, { color = 'var(--accent)', h = 200, labelEvery = 1, fmt = v => v } = {}) {
   const W = 760, padL = 30, padB = 22, padT = 8, n = data.length || 1;
@@ -632,14 +612,14 @@ function groupCard(title, rows, field, p, filterKey) {
 function renderAnalytics() {
   const rows = an.scope === 'all' ? problems
     : an.scope === 'filtered' ? filtered
-    : an.scope === 'lc700' ? problems.filter(p => lc700Links.has(p.link))
-    : problems.filter(p => p.paid !== 'Yes');
+    : an.scope === 'lc750' ? problems.filter(inPlan)
+    : an.scope === 'paid' ? problems.filter(p => p.paid)
+    : problems.filter(p => !p.paid);
   const done = rows.filter(p => p.done);
   const st = streaks(rows);
   const d7 = ymd(addDays(new Date(), -6)), d30 = ymd(addDays(new Date(), -29));
   const in7 = done.filter(p => p.completedAt >= d7).length, in30 = done.filter(p => p.completedAt >= d30).length;
   const undated = done.filter(p => !p.completedAt).length;
-  const paidCt = problems.filter(p => p.paid === 'Yes').length, freeCt = problems.filter(p => p.paid === 'No').length;
   const opt = (v, cur, l) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
 
   const diffRows = ['EASY', 'MEDIUM', 'HARD'].map(d => {
@@ -661,10 +641,14 @@ function renderAnalytics() {
   // average acceptance and company count of solved vs unsolved
   const avg = (arr, f) => arr.length ? arr.reduce((a, p) => a + f(p), 0) / arr.length : 0;
   const rem = rows.filter(p => !p.done);
+  const scopeWaves = waves.map(w => {
+    const all = rows.filter(p => p.wave === w.wave);
+    return { ...w, total: all.length, done: all.filter(p => p.done).length };
+  }).filter(w => w.total);
 
   $('#view-analytics').innerHTML = `
     <div class="scopebar"><b>Scope:</b>
-      <select data-an="scope">${opt('free', an.scope, 'Free list')}${opt('lc700', an.scope, 'LC700 set')}${opt('all', an.scope, 'Free + paid')}${opt('filtered', an.scope, `Current filtered set (${filtered.length})`)}</select>
+      <select data-an="scope">${opt('lc750', an.scope, 'LC750 plan')}${opt('free', an.scope, 'Free list')}${opt('paid', an.scope, 'Paid list')}${opt('all', an.scope, 'Free + paid')}${opt('filtered', an.scope, `Current filtered set (${filtered.length})`)}</select>
       <span>${rows.length} problems</span></div>
 
     <div class="kpis">
@@ -674,8 +658,12 @@ function renderAnalytics() {
       <div class="kpi"><div class="l">Last 7 / 30 days</div><div class="v">${in7} / ${in30}</div><div class="s">${(in30 / 30).toFixed(2)} per day (30d)</div></div>
       <div class="kpi"><div class="l">To revisit</div><div class="v">${rows.filter(p => p.revisit).length}</div><div class="s">${rows.filter(p => p.revisit && !p.done).length} not yet done</div></div>
       <div class="kpi"><div class="l">With notes</div><div class="v">${noted}</div><div class="s">${fmtPct(noted, done.length)} of solved</div></div>
-      <div class="kpi"><div class="l">Paywall</div><div class="v">${paidCt}</div><div class="s">${freeCt} verified free · ${rows.length - paidCt - freeCt} unchecked</div></div>
     </div>
+
+    ${scopeWaves.length ? `<div class="card"><div class="card-head"><h3>LC750 waves</h3></div>
+      ${scopeWaves.map(w => `<div class="prow wide"><div class="nm" style="cursor:default" title="${esc(w.name)}">Wave ${w.wave} · ${esc(w.name)}</div>
+        <div class="bar"><i style="width:${100 * w.done / w.total}%;background:var(--ok)"></i></div>
+        <div class="val">${w.done}/${w.total} · ${fmtPct(w.done, w.total)}</div></div>`).join('')}</div>` : ''}
 
     <div class="card s6"><div class="card-head"><h3>Progress by difficulty</h3></div>
       ${diffRows.map(r => `<div class="prow"><div class="nm" style="cursor:default"><span class="diff ${r.d}">${r.d[0] + r.d.slice(1).toLowerCase()}</span></div>
@@ -710,11 +698,11 @@ function renderAnalytics() {
     ${groupCard('Companies', rows, 'companies', 'c', 'companies')}
 
     <div class="card s6"><div class="card-head"><h3>Revisit queue <span class="muted">(${revisit.length})</span></h3></div>
-      <div class="scroll"><ul class="list">${revisit.map(p => `<li><span><a class="plink" data-pl="${esc(p.link)}" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
+      <div class="scroll"><ul class="list">${revisit.map(p => `<li><span><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
         <span class="diff ${p.difficulty}">${p.difficulty[0]}</span></span><span class="m">${p.done ? 'done ' + esc(p.completedAt) : 'not done'}</span></li>`).join('') || '<li class="muted">Flag problems with ⚑ to build a revisit list.</li>'}</ul></div></div>
 
     <div class="card s6"><div class="card-head"><h3>Recently solved</h3></div>
-      <ul class="list">${recent.map(p => `<li><span><a class="plink" data-pl="${esc(p.link)}" href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
+      <ul class="list">${recent.map(p => `<li><span><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.title)}</a>
         <span class="diff ${p.difficulty}">${p.difficulty[0]}</span></span><span class="m">${esc(p.completedAt)}</span></li>`).join('') || '<li class="muted">Nothing solved yet.</li>'}</ul></div>`;
 }
 
@@ -725,8 +713,6 @@ function bindAnalytics() {
     an[k] = e.target.value; renderAnalytics();
   });
   v.addEventListener('click', e => {
-    const pl = e.target.closest('a.plink[data-pl]');
-    if (pl) { pending = byLink.get(pl.dataset.pl); return; }
     const go = e.target.closest('[data-go]'); if (!go) return;
     F[go.dataset.go][go.dataset.n] = 'inc';
     page = 1; persist(); setView('problems'); renderPickers(); render();
@@ -753,12 +739,11 @@ function render() {
 // ---------------------------------------------------------------- init
 async function init() {
   $$('.tab').forEach(t => t.addEventListener('click', () => setView(t.dataset.view)));
-  $('#promptAfterOpen').addEventListener('change', e => { settings.promptAfterOpen = e.target.checked; persist(); });
   $('#reloadBtn').addEventListener('click', async () => {
-    try { await loadData(); renderPickers(); render(); toast('Reloaded from CSV'); } catch (e) { toast(e.message, true); }
+    try { await loadData(); populatePlanOptions(); renderPickers(); render(); toast('Reloaded from CSV'); } catch (e) { toast(e.message, true); }
   });
   bindFilters(); bindSort(); bindTable(); bindAnalytics();
   try { await loadData(); } catch (e) { $('#tbody').innerHTML = `<tr><td colspan="10" class="empty">${esc(e.message)} — is the server running?</td></tr>`; return; }
-  syncFilterControls(); renderPickers(); render();
+  populatePlanOptions(); syncFilterControls(); renderPickers(); render();
 }
 init();

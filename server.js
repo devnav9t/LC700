@@ -1,15 +1,18 @@
-// LC700 tracker server — zero dependencies. The CSV is the single source of truth.
+// LC750 tracker server — zero dependencies. The CSV is the single source of truth.
+// unique_questions.csv holds every problem plus your progress; the LC750 plan CSV is a read-only
+// ordering (waves / pattern families) layered on top of it.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
 const CSV_PATH = path.resolve(process.env.CSV_PATH || path.join(__dirname, 'unique_questions.csv'));
+const PLAN_PATH = path.resolve(process.env.PLAN_PATH || path.join(__dirname, 'Question_Bank_750_Ordered_5_Waves.csv'));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // Columns added by the tracker (appended to the CSV if missing).
 const TRACKER_COLUMNS = ['Done', 'Revisit', 'Notes', 'Completed At'];
-const EDITABLE = new Set(['Paid', 'Done', 'Revisit', 'Notes', 'Completed At']);
+const EDITABLE = new Set(TRACKER_COLUMNS);
 
 // ---------- CSV parse / stringify (RFC 4180, handles BOM, CRLF, quoted newlines) ----------
 function parseCSV(text) {
@@ -84,17 +87,38 @@ function save() {
   lastMtime = fs.statSync(CSV_PATH).mtimeMs;
 }
 
-// Pick up edits made to the CSV outside the website.
+// ---------- LC750 plan (read-only) ----------
+let plan = [];
+let planMtime = 0;
+
+function loadPlan() {
+  try {
+    const table = parseCSV(fs.readFileSync(PLAN_PATH, 'utf8'));
+    const h = table[0].map(s => s.trim());
+    const at = name => h.indexOf(name);
+    const [iLink, iOrder, iWave, iWaveName, iPOrder, iFamily] =
+      ['Link', 'Question Order', 'Wave', 'Wave Plan', 'Pattern Order', 'Pattern Family'].map(at);
+    plan = table.slice(1).map(r => ({
+      link: r[iLink], order: Number(r[iOrder]), wave: Number(r[iWave]), waveName: r[iWaveName] || '',
+      patternOrder: Number(r[iPOrder]), family: r[iFamily] || '',
+    })).filter(p => p.link && p.order).sort((a, b) => a.order - b.order);
+    planMtime = fs.statSync(PLAN_PATH).mtimeMs;
+  } catch (e) {
+    plan = []; planMtime = 0;
+    console.warn(`LC750 plan not loaded (${PLAN_PATH}): ${e.message}`);
+  }
+}
+
+// Pick up edits made to the CSVs outside the website.
 function refreshIfChanged() {
   try { if (fs.statSync(CSV_PATH).mtimeMs !== lastMtime) load(); } catch (_) { /* ignore */ }
+  try { if (fs.statSync(PLAN_PATH).mtimeMs !== planMtime) loadPlan(); } catch (_) { /* ignore */ }
 }
 
 // ---------- Validation ----------
 function normalize(col, v) {
   v = v == null ? '' : String(v);
-  if (col === 'Paid') {
-    if (!['Yes', 'No', ''].includes(v)) throw new Error('Paid must be Yes, No or empty');
-  } else if (col === 'Done' || col === 'Revisit') {
+  if (col === 'Done' || col === 'Revisit') {
     if (!['Yes', ''].includes(v)) throw new Error(col + ' must be Yes or empty');
   } else if (col === 'Completed At') {
     if (v !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('Completed At must be YYYY-MM-DD');
@@ -150,7 +174,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/problems' && req.method === 'GET') {
       refreshIfChanged();
-      return sendJSON(res, 200, { columns, rows });
+      return sendJSON(res, 200, { columns, rows, plan });
     }
     if (url.pathname === '/api/problem' && req.method === 'PATCH') {
       refreshIfChanged();
@@ -183,7 +207,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 load();
+loadPlan();
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`LC700 tracker running at http://localhost:${PORT}`);
+  console.log(`LC750 tracker running at http://localhost:${PORT}`);
   console.log(`CSV: ${CSV_PATH} (${rows.length} problems)`);
+  console.log(`Plan: ${PLAN_PATH} (${plan.length} problems)`);
 });

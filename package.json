@@ -1,5 +1,5 @@
 {
-  "name": "lc700-tracker",
+  "name": "lc750-tracker",
   "version": "1.0.0",
   "description": "CSV-backed LeetCode problem tracker with filtering, sorting and analytics",
   "main": "server.js",

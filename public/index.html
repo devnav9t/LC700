@@ -3,24 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LC700 Tracker</title>
+<title>LC750 Tracker</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">LC700 <span>Tracker</span></div>
+  <div class="brand">LC750</div>
   <nav class="tabs">
     <button class="tab active" data-view="problems">Problems</button>
     <button class="tab" data-view="analytics">Analytics</button>
   </nav>
-  <button id="lc700Btn" class="lc700" title="Top 200 Easy + 350 Medium + 150 Hard (by company count, paid problems excluded)">
-    <span class="lc-text">LC700</span><span class="lc-sub" id="lc700Sub"></span>
+  <button id="lc750Btn" class="lc750" title="The curated 750: 200 Easy · 400 Medium · 150 Hard, in 5 waves">
+    LC750 <span class="lc-sub" id="lc750Sub"></span>
   </button>
   <div class="overall" id="overall"></div>
   <div class="topbar-actions">
-    <label class="inline" title="After opening a problem link, ask on return whether it was paywalled">
-      <input type="checkbox" id="promptAfterOpen"> Ask about paywall
-    </label>
     <button id="reloadBtn" class="btn" title="Re-read the CSV from disk">Reload CSV</button>
   </div>
 </header>
@@ -60,12 +57,11 @@
         <select id="f-revisit"><option value="any">Any</option><option value="yes">Flagged</option><option value="no">Not flagged</option></select></div>
       <div><label class="lbl">Notes</label>
         <select id="f-notes"><option value="any">Any</option><option value="yes">Has notes</option><option value="no">No notes</option></select></div>
-      <div><label class="lbl">Paywall</label>
-        <select id="f-paid">
-          <option value="any">Any (free list)</option>
-          <option value="free">Verified free</option>
-          <option value="unchecked">Unchecked</option>
-        </select></div>
+    </section>
+
+    <section class="grid2">
+      <div><label class="lbl">LC750 wave</label><select id="f-wave"></select></div>
+      <div><label class="lbl">Pattern family</label><select id="f-family"></select></div>
     </section>
 
     <section>
@@ -112,11 +108,11 @@
 
   <section class="results">
     <div class="listtabs" id="listTabs">
-      <button data-list="free">Free list <span id="cntFree"></span></button>
-      <button data-list="paid">Paid list <span id="cntPaid"></span></button>
+      <button data-list="free">Free <span id="cntFree"></span></button>
+      <button data-list="paid">Paid <span id="cntPaid"></span></button>
     </div>
     <div class="toolbar">
-      <button id="toggleFilters" class="btn primary" aria-controls="filters" aria-expanded="false">☰ Filters</button>
+      <button id="toggleFilters" class="btn" aria-controls="filters" aria-expanded="false">Filters</button>
       <div class="sortbar">
         <span class="lbl">Sort</span>
         <span id="sortChips"></span>
@@ -137,9 +133,9 @@
             <th class="c-num" data-sort="order">#</th>
             <th class="c-diff" data-sort="difficulty">Difficulty</th>
             <th data-sort="title">Title / Topics</th>
+            <th data-sort="plan" title="LC750 wave (click to sort by plan order)">Wave</th>
             <th class="c-num" data-sort="acc" title="Acceptance rate">Acc %</th>
             <th class="c-num" data-sort="cc">Companies</th>
-            <th data-sort="paid">Paywall</th>
             <th class="c-rev" data-sort="revisit" title="Revisit">⚑</th>
             <th class="c-rev" data-sort="notes" title="Notes">✎</th>
             <th data-sort="completedAt">Completed</th>
@@ -154,7 +150,6 @@
 
 <main id="view-analytics" class="analytics hidden"></main>
 
-<div id="banner" class="banner hidden"></div>
 <div id="toasts" class="toasts"></div>
 <script src="app.js"></script>
 </body>
